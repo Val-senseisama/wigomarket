@@ -88,7 +88,8 @@ const updateAUser = asyncHandler(async (req, res) => {
 
   const updatedUser = await User.findByIdAndUpdate(userId, { $set }, { new: true });
 
-  if (newEmail) await issueEmailChangeCode(updatedUser, newEmail);
+  // Throttled per address: within a minute of the last code, none is sent.
+  const codeResult = newEmail ? await issueEmailChangeCode(updatedUser, newEmail) : null;
 
   const { pendingEmail, ...changed } = $set;
   audit.log({
@@ -103,9 +104,13 @@ const updateAUser = asyncHandler(async (req, res) => {
   res.json({
     ...updatedUser.toJSON(),
     emailChangePending: Boolean(newEmail),
-    message: newEmail
-      ? `Profile updated. Enter the code sent to ${newEmail} to confirm your new email.`
-      : "Profile updated",
+    // Seconds until another code can be requested, when this call sent none.
+    ...(codeResult && !codeResult.sent && { codeRetryAfter: codeResult.retryAfter }),
+    message: !newEmail
+      ? "Profile updated"
+      : codeResult.sent
+        ? `Profile updated. Enter the code sent to ${newEmail} to confirm your new email.`
+        : `Profile updated. A code was sent to ${newEmail} less than a minute ago — use it, or request another in ${codeResult.retryAfter}s.`,
   });
 });
 

@@ -3,6 +3,7 @@ const Token = require("../../models/tokensModel");
 const asyncHandler = require("express-async-handler");
 const Validate = require("../../Helpers/Validate");
 const audit = require("../../services/auditService");
+const { MAX_ATTEMPTS } = require("./emailChangeCode");
 
 /**
  * @function verifyEmailChange
@@ -27,6 +28,19 @@ const verifyEmailChange = asyncHandler(async (req, res) => {
     return res.status(400).json({ success: false, message: "Code expired. Request the change again." });
   }
   if (token.code !== code.trim()) {
+    // Atomic count so parallel guesses cannot slip past the cap.
+    const counted = await Token.findOneAndUpdate(
+      { _id: token._id },
+      { $inc: { attempts: 1 } },
+      { new: true },
+    );
+    if (!counted || counted.attempts >= MAX_ATTEMPTS) {
+      await Token.deleteOne({ _id: token._id });
+      return res.status(400).json({
+        success: false,
+        message: "Too many incorrect attempts. Request a new code.",
+      });
+    }
     return res.status(400).json({ success: false, message: "Invalid code" });
   }
 

@@ -168,6 +168,45 @@ describe("PUT /api/user/edit-user", () => {
     expect(token2.createdAt.getTime()).toBeGreaterThan(Date.now() - 5000);
   });
 
+  it("edit-user shares the one-code-a-minute cooldown with resend", async () => {
+    const { token } = await createTestUser();
+    const auth = { Authorization: `Bearer ${token}` };
+
+    const first = await request(app).put("/api/user/edit-user").set(auth).send({ email: "flood@example.com" });
+    expect(first.body.codeRetryAfter).toBeUndefined();
+    const { code } = await Token.findOne({ email: "flood@example.com" });
+
+    const second = await request(app).put("/api/user/edit-user").set(auth).send({ email: "flood@example.com" });
+    expect(second.status).toBe(200);
+    expect(second.body.emailChangePending).toBe(true);
+    expect(second.body.codeRetryAfter).toBeGreaterThan(0);
+
+    const toFlood = sendEmail.mock.calls.filter(([data]) => data.to === "flood@example.com");
+    expect(toFlood).toHaveLength(1);
+    // The first code is untouched and still verifies.
+    const ok = await request(app).post("/api/user/verify-email-change").set(auth).send({ code });
+    expect(ok.status).toBe(200);
+  });
+
+  it("destroys the code after 5 wrong guesses", async () => {
+    const { token } = await createTestUser();
+    const auth = { Authorization: `Bearer ${token}` };
+    await request(app).put("/api/user/edit-user").set(auth).send({ email: "guess@example.com" });
+    const { code } = await Token.findOne({ email: "guess@example.com" });
+    const wrong = code === "000000" ? "111111" : "000000";
+
+    for (let i = 0; i < 4; i++) {
+      const res = await request(app).post("/api/user/verify-email-change").set(auth).send({ code: wrong });
+      expect(res.body.message).toBe("Invalid code");
+    }
+    const fifth = await request(app).post("/api/user/verify-email-change").set(auth).send({ code: wrong });
+    expect(fifth.body.message).toMatch(/Too many incorrect attempts/);
+    expect(await Token.exists({ email: "guess@example.com" })).toBeNull();
+
+    const late = await request(app).post("/api/user/verify-email-change").set(auth).send({ code });
+    expect(late.status).toBe(400);
+  });
+
   it("rejects an email already used by another account, case-insensitively", async () => {
     const { user: other } = await createTestUser();
     const { token } = await createTestUser();
