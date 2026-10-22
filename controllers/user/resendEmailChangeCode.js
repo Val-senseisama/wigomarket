@@ -10,7 +10,7 @@ const { issueEmailChangeCode } = require("./emailChangeCode");
  * @returns {Object} - { success, message, data: { pendingEmail } }
  */
 const resendEmailChangeCode = asyncHandler(async (req, res) => {
-  const user = await User.findById(req.user._id, "firstname fullName pendingEmail");
+  const user = await User.findById(req.user._id, "_id firstname fullName pendingEmail");
   if (!user?.pendingEmail) {
     return res.status(400).json({ success: false, message: "No email change is pending" });
   }

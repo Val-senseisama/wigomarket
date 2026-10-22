@@ -11,6 +11,7 @@ const app = require("../app");
 const sendEmail = require("../controllers/emailController");
 const User = require("../models/userModel");
 const Token = require("../models/tokensModel");
+const EmailChangeToken = require("../models/emailChangeTokenModel");
 const Order = require("../models/orderModel");
 const Wallet = require("../models/walletModel");
 const Store = require("../models/storeModel");
@@ -111,7 +112,7 @@ describe("PUT /api/user/edit-user", () => {
     expect(wrong.status).toBe(400);
     expect((await User.findById(user._id)).email).toBe(user.email);
 
-    const { code } = await Token.findOne({ email: "new@example.com" });
+    const { code } = await EmailChangeToken.findOne({ email: "new@example.com" });
     const ok = await request(app).post("/api/user/verify-email-change").set(auth).send({ code });
     expect(ok.status).toBe(200);
     expect(ok.body.data.email).toBe("new@example.com");
@@ -119,7 +120,7 @@ describe("PUT /api/user/edit-user", () => {
     const fresh = await User.findById(user._id).lean();
     expect(fresh.email).toBe("new@example.com");
     expect(fresh.pendingEmail).toBeUndefined();
-    expect(await Token.exists({ email: "new@example.com" })).toBeNull();
+    expect(await EmailChangeToken.exists({ email: "new@example.com" })).toBeNull();
   });
 
   it("resends the change code: new code, old one dead, expiry restarted, once a minute", async () => {
@@ -136,8 +137,8 @@ describe("PUT /api/user/edit-user", () => {
 
     // Pretend the first code went out 14 minutes ago.
     const old = new Date(Date.now() - 14 * 60 * 1000);
-    await Token.updateOne({ email: "resend@example.com" }, { $set: { createdAt: old } });
-    const { code: oldCode } = await Token.findOne({ email: "resend@example.com" });
+    await EmailChangeToken.updateOne({ email: "resend@example.com" }, { $set: { createdAt: old } });
+    const { code: oldCode } = await EmailChangeToken.findOne({ email: "resend@example.com" });
     sendEmail.mockClear();
 
     const res = await request(app).post("/api/user/resend-email-change-code").set(auth);
@@ -145,7 +146,7 @@ describe("PUT /api/user/edit-user", () => {
     expect(res.body.data.pendingEmail).toBe("resend@example.com");
     expect(sendEmail).toHaveBeenCalledWith(expect.objectContaining({ to: "resend@example.com" }), true);
 
-    const fresh = await Token.findOne({ email: "resend@example.com" });
+    const fresh = await EmailChangeToken.findOne({ email: "resend@example.com" });
     expect(fresh.createdAt.getTime()).toBeGreaterThan(Date.now() - 5000);
 
     if (fresh.code !== oldCode) {
@@ -161,10 +162,10 @@ describe("PUT /api/user/edit-user", () => {
     const auth = { Authorization: `Bearer ${token}` };
     await request(app).put("/api/user/edit-user").set(auth).send({ email: "again@example.com" });
     const old = new Date(Date.now() - 14 * 60 * 1000);
-    await Token.updateOne({ email: "again@example.com" }, { $set: { createdAt: old } });
+    await EmailChangeToken.updateOne({ email: "again@example.com" }, { $set: { createdAt: old } });
 
     await request(app).put("/api/user/edit-user").set(auth).send({ email: "again@example.com" });
-    const token2 = await Token.findOne({ email: "again@example.com" });
+    const token2 = await EmailChangeToken.findOne({ email: "again@example.com" });
     expect(token2.createdAt.getTime()).toBeGreaterThan(Date.now() - 5000);
   });
 
@@ -174,7 +175,7 @@ describe("PUT /api/user/edit-user", () => {
 
     const first = await request(app).put("/api/user/edit-user").set(auth).send({ email: "flood@example.com" });
     expect(first.body.codeRetryAfter).toBeUndefined();
-    const { code } = await Token.findOne({ email: "flood@example.com" });
+    const { code } = await EmailChangeToken.findOne({ email: "flood@example.com" });
 
     const second = await request(app).put("/api/user/edit-user").set(auth).send({ email: "flood@example.com" });
     expect(second.status).toBe(200);
@@ -192,7 +193,7 @@ describe("PUT /api/user/edit-user", () => {
     const { token } = await createTestUser();
     const auth = { Authorization: `Bearer ${token}` };
     await request(app).put("/api/user/edit-user").set(auth).send({ email: "guess@example.com" });
-    const { code } = await Token.findOne({ email: "guess@example.com" });
+    const { code } = await EmailChangeToken.findOne({ email: "guess@example.com" });
     const wrong = code === "000000" ? "111111" : "000000";
 
     for (let i = 0; i < 4; i++) {
@@ -201,10 +202,62 @@ describe("PUT /api/user/edit-user", () => {
     }
     const fifth = await request(app).post("/api/user/verify-email-change").set(auth).send({ code: wrong });
     expect(fifth.body.message).toMatch(/Too many incorrect attempts/);
-    expect(await Token.exists({ email: "guess@example.com" })).toBeNull();
+    expect(await EmailChangeToken.exists({ email: "guess@example.com" })).toBeNull();
 
     const late = await request(app).post("/api/user/verify-email-change").set(auth).send({ code });
     expect(late.status).toBe(400);
+  });
+
+  it("keeps two accounts' codes for the same new address apart", async () => {
+    const a = await createTestUser();
+    const b = await createTestUser();
+    const authA = { Authorization: `Bearer ${a.token}` };
+    const authB = { Authorization: `Bearer ${b.token}` };
+
+    await request(app).put("/api/user/edit-user").set(authA).send({ email: "shared@example.com" });
+    // B asks for the same address within the minute: no second email to it.
+    const bRes = await request(app).put("/api/user/edit-user").set(authB).send({ email: "shared@example.com" });
+    expect(bRes.body.codeRetryAfter).toBeGreaterThan(0);
+
+    // B burning guesses never touches A's code.
+    for (let i = 0; i < 6; i++) {
+      await request(app).post("/api/user/verify-email-change").set(authB).send({ code: "000000" });
+    }
+    const { code } = await EmailChangeToken.findOne({ user: a.user._id });
+    const ok = await request(app).post("/api/user/verify-email-change").set(authA).send({ code });
+    expect(ok.status).toBe(200);
+  });
+
+  it("checks the attempt count before the code, so a spent code rejects even the right one", async () => {
+    const { user, token } = await createTestUser();
+    const auth = { Authorization: `Bearer ${token}` };
+    await request(app).put("/api/user/edit-user").set(auth).send({ email: "spent@example.com" });
+    // As if five guesses were in flight when this one arrived.
+    await EmailChangeToken.updateOne({ user: user._id }, { $set: { attempts: 5 } });
+    const { code } = await EmailChangeToken.findOne({ user: user._id });
+
+    const res = await request(app).post("/api/user/verify-email-change").set(auth).send({ code });
+    expect(res.status).toBe(400);
+    expect(res.body.message).toMatch(/Too many incorrect attempts/);
+    expect(await EmailChangeToken.exists({ user: user._id })).toBeNull();
+  });
+
+  it("a burst of parallel guesses cannot exceed the attempt cap", async () => {
+    const { user, token } = await createTestUser();
+    const auth = { Authorization: `Bearer ${token}` };
+    await request(app).put("/api/user/edit-user").set(auth).send({ email: "burst@example.com" });
+    const { code } = await EmailChangeToken.findOne({ user: user._id });
+    const wrong = code === "000000" ? "111111" : "000000";
+
+    // 15 wrong guesses fired at once, then the right code: the cap has gone.
+    await Promise.all(
+      Array.from({ length: 15 }, () =>
+        request(app).post("/api/user/verify-email-change").set(auth).send({ code: wrong }),
+      ),
+    );
+    const right = await request(app).post("/api/user/verify-email-change").set(auth).send({ code });
+    expect(right.status).toBe(400);
+    expect((await User.findById(user._id)).email).not.toBe("burst@example.com");
   });
 
   it("rejects an email already used by another account, case-insensitively", async () => {

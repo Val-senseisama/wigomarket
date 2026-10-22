@@ -1,4 +1,4 @@
-const Token = require("../../models/tokensModel");
+const EmailChangeToken = require("../../models/emailChangeTokenModel");
 const sendEmail = require("../../controllers/emailController");
 const crypto = require("crypto");
 const { verificationCodeTemplate } = require("../../templates/Emails");
@@ -13,26 +13,32 @@ const MAX_ATTEMPTS = 5;
  * new address. Any earlier code for that address stops working, and the
  * 15-minute expiry restarts.
  *
- * At most one code per address per minute, shared by edit-user and the resend
- * endpoint so neither can be used to flood an inbox.
+ * At most one code a minute per address (so no inbox can be flooded, from any
+ * number of accounts) and per account (so one account cannot spray codes at
+ * many addresses), shared by edit-user and the resend endpoint.
  *
- * @param {Object} user - needs firstname/fullName for the greeting
+ * @param {Object} user - the account; needs _id, and firstname/fullName for the greeting
  * @param {string} newEmail - normalised (trimmed, lowercased) address
  * @returns {Promise<{ sent: true } | { sent: false, retryAfter: number }>}
  */
 async function issueEmailChangeCode(user, newEmail) {
-  const existing = await Token.findOne({ email: newEmail }, "createdAt").lean();
-  const elapsed = existing ? Date.now() - new Date(existing.createdAt).getTime() : Infinity;
+  const latest = await EmailChangeToken.findOne(
+    { $or: [{ user: user._id }, { email: newEmail }] },
+    "createdAt",
+  )
+    .sort({ createdAt: -1 })
+    .lean();
+  const elapsed = latest ? Date.now() - new Date(latest.createdAt).getTime() : Infinity;
   if (elapsed < RESEND_COOLDOWN_MS) {
     return { sent: false, retryAfter: Math.ceil((RESEND_COOLDOWN_MS - elapsed) / 1000) };
   }
 
   // Digits only, like the other OTPs the app asks for.
   const code = crypto.randomInt(0, 1_000_000).toString().padStart(6, "0");
-  // One outstanding code per address. Replacing createdAt restarts the TTL.
-  await Token.findOneAndUpdate(
-    { email: newEmail },
-    { email: newEmail, code, verified: false, sessionHash: null, attempts: 0, createdAt: new Date() },
+  // One outstanding code per account; a new one replaces it and restarts the TTL.
+  await EmailChangeToken.findOneAndUpdate(
+    { user: user._id },
+    { user: user._id, email: newEmail, code, attempts: 0, createdAt: new Date() },
     { upsert: true },
   );
   sendEmail(

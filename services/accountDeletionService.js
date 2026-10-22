@@ -22,6 +22,7 @@ const Refund = require("../models/refundModel");
 const Wallet = require("../models/walletModel");
 const Transaction = require("../models/transactionModel");
 const Token = require("../models/tokensModel");
+const EmailChangeToken = require("../models/emailChangeTokenModel");
 const DispatchProfile = require("../models/dispatchProfileModel");
 const money = require("../utils/money");
 const { STATUS, statusMatchValues } = require("../utils/orderStatus");
@@ -127,6 +128,7 @@ const anonymiseAccount = async (user) => {
 
   await Promise.all([
     Token.deleteMany({ email: { $in: [originalEmail, user.pendingEmail].filter(Boolean) } }),
+    EmailChangeToken.deleteMany({ user: userId }),
     // Balance is zero (findBlockers), so closing it strands nothing.
     Wallet.updateOne({ user: userId }, { $set: { status: "closed" } }),
     store && Store.updateOne({ _id: store._id }, { $set: { status: "suspended" } }),
