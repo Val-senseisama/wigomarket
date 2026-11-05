@@ -111,6 +111,17 @@ var productSchema = new mongoose.Schema(
       index: true,
     },
 
+    // Admin takedown (PUT /api/admin/products/:id/moderation). While `hidden`
+    // the product is kept at status "hidden" and the seller cannot unhide it;
+    // `previousStatus` is restored when an admin lifts it.
+    moderation: {
+      hidden: { type: Boolean, default: false, index: true },
+      reason: String,
+      by: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+      at: Date,
+      previousStatus: { type: String, enum: ["active", "hidden"] },
+    },
+
     // How a buyer can receive this product. Drives the "Available for:
     // Delivery & Pick-up" line on the product detail screen. Seller-controlled;
     // every product supports delivery unless the seller says otherwise.

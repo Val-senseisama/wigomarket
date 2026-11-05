@@ -1153,6 +1153,11 @@ router.get("/transactions/vat-summary", authMiddleware, isAdmin, getVATSummary);
  *   post:
  *     tags: [Transactions]
  *     summary: Reverse a transaction (admin only)
+ *     description: |
+ *       Same rules as `POST /api/admin/transactions/{transactionId}/reverse`.
+ *       Only internal bookings (`system_adjustment`, `reconciliation`) can be
+ *       reversed; order payments, refunds and withdrawals return 409 with the
+ *       flow to use instead.
  *     security:
  *       - bearerAuth: []
  *     parameters:
@@ -1189,9 +1194,11 @@ router.get("/transactions/vat-summary", authMiddleware, isAdmin, getVATSummary);
  *                 data:
  *                   $ref: '#/components/schemas/Transaction'
  *       400:
- *         description: Transaction cannot be reversed
+ *         description: Missing or overlong reason
  *       404:
  *         description: Transaction not found
+ *       409:
+ *         description: Not a reversible type, not completed, or already reversed
  *       401:
  *         description: Unauthorized
  *       403:

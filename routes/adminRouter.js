@@ -858,6 +858,587 @@ router.get("/transactions", admin.listTransactions);
  */
 router.get("/transactions/:transactionId", admin.getTransaction);
 
+// ── Finance operations ───────────────────────────────────────────────────────
+
+/**
+ * @swagger
+ * /api/admin/transactions/{transactionId}/reverse:
+ *   post:
+ *     summary: Reverse an internal ledger transaction
+ *     description: |
+ *       Books mirrored entries and moves the affected wallet balances, in one
+ *       database transaction with its audit entry. Only `system_adjustment` and
+ *       `reconciliation` transactions can be reversed: order payments, refunds and
+ *       withdrawals also moved money outside the ledger, so they return 409 naming
+ *       the flow to use instead.
+ *     tags: [Admin]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - { in: path, name: transactionId, required: true, schema: { type: string } }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [reason]
+ *             properties:
+ *               reason: { type: string, maxLength: 500 }
+ *     responses:
+ *       200:
+ *         description: "`{ original, reversal }`"
+ *       400:
+ *         description: Missing or overlong reason
+ *       404:
+ *         description: Not found
+ *       409:
+ *         description: Not a reversible type, not completed, or already reversed
+ *       401:
+ *         description: Not authenticated
+ *       403:
+ *         description: Not an admin
+ */
+router.post("/transactions/:transactionId/reverse", admin.reverseTransaction);
+
+/**
+ * @swagger
+ * /api/admin/wallets/{id}:
+ *   get:
+ *     summary: Get one wallet with bank accounts and reconciliation
+ *     description: |
+ *       The wallet (balance, limits, withdrawal stats, bank accounts with
+ *       verification state) with its owner, what the ledger says the balance
+ *       should be, any open drift record, and how many withdrawals are pending.
+ *     tags: [Admin]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string } }
+ *     responses:
+ *       200:
+ *         description: "`{ wallet, reconciliation, pendingWithdrawals }`"
+ *       400:
+ *         description: Malformed id
+ *       404:
+ *         description: Not found
+ *       401:
+ *         description: Not authenticated
+ *       403:
+ *         description: Not an admin
+ */
+router.get("/wallets/:id", admin.getWallet);
+
+/**
+ * @swagger
+ * /api/admin/wallets/{id}/adjustments:
+ *   post:
+ *     summary: Manually credit or debit a wallet
+ *     description: |
+ *       Books a balanced `system_adjustment` (credit: Dr operating_expenses /
+ *       Cr the user's wallet account; debit: Dr wallet / Cr platform_revenue) and
+ *       moves the balance, with the audit entry, in one database transaction.
+ *       Send a fresh `idempotencyKey` per adjustment: a repeat with the same key
+ *       returns the first result (200, `replayed: true`) instead of moving money
+ *       again. Debits can't take the balance below `limits.minimumBalance`.
+ *     tags: [Admin]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string } }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [direction, amount, reason, idempotencyKey]
+ *             properties:
+ *               direction: { type: string, enum: [credit, debit] }
+ *               amount: { type: number, description: "Naira; greater than 0, at most 2 decimal places" }
+ *               reason: { type: string, maxLength: 500 }
+ *               idempotencyKey: { type: string, description: "8-64 of A-Z a-z 0-9 - _" }
+ *     responses:
+ *       201:
+ *         description: "Applied: `{ transaction, balance, replayed: false }`"
+ *       200:
+ *         description: "Already applied with this key: `{ transaction, balance, replayed: true }`"
+ *       400:
+ *         description: Invalid direction, amount, reason or key
+ *       404:
+ *         description: Wallet not found
+ *       409:
+ *         description: Wallet not active, or a debit larger than the available balance
+ *       401:
+ *         description: Not authenticated
+ *       403:
+ *         description: Not an admin
+ */
+router.post("/wallets/:id/adjustments", admin.adjustWallet);
+
+/**
+ * @swagger
+ * /api/admin/wallets/{id}/reconcile:
+ *   post:
+ *     summary: Reconcile one wallet against the ledger now
+ *     description: |
+ *       Runs the nightly wallet/ledger check for this wallet. Any difference opens
+ *       (or updates) a drift record.
+ *     tags: [Admin]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string } }
+ *     responses:
+ *       200:
+ *         description: "`{ walletBalance, ledgerBalance, driftKobo, openDrift }`"
+ *       400:
+ *         description: Malformed id
+ *       404:
+ *         description: Not found
+ *       401:
+ *         description: Not authenticated
+ *       403:
+ *         description: Not an admin
+ */
+router.post("/wallets/:id/reconcile", admin.reconcileWallet);
+
+/**
+ * @swagger
+ * /api/admin/wallet-drifts:
+ *   get:
+ *     summary: List wallet/ledger drift records
+ *     description: |
+ *       Found by the reconciliation. `drift` is wallet minus ledger, in naira.
+ *     tags: [Admin]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - { in: query, name: status, schema: { type: string, enum: [open, investigating, resolved, accepted] } }
+ *       - { in: query, name: page, schema: { type: integer, default: 1 } }
+ *       - { in: query, name: limit, schema: { type: integer, default: 20, maximum: 100 } }
+ *     responses:
+ *       200:
+ *         description: "`{ drifts, pagination, counts: { open, investigating } }`"
+ *       400:
+ *         description: Unknown status
+ *       401:
+ *         description: Not authenticated
+ *       403:
+ *         description: Not an admin
+ */
+router.get("/wallet-drifts", admin.listWalletDrifts);
+
+/**
+ * @swagger
+ * /api/admin/wallet-drifts/{id}:
+ *   put:
+ *     summary: Move a drift record through its lifecycle
+ *     description: |
+ *       `investigating`, or close it as `resolved` (fixed, e.g. with an adjustment)
+ *       or `accepted` (understood, no change). Closing requires notes.
+ *     tags: [Admin]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string } }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [status]
+ *             properties:
+ *               status: { type: string, enum: [investigating, resolved, accepted] }
+ *               resolutionNotes: { type: string }
+ *     responses:
+ *       200:
+ *         description: Updated
+ *       400:
+ *         description: Bad status or missing notes
+ *       404:
+ *         description: Not found
+ *       409:
+ *         description: Already closed
+ *       401:
+ *         description: Not authenticated
+ *       403:
+ *         description: Not an admin
+ */
+router.put("/wallet-drifts/:id", admin.updateWalletDrift);
+
+/**
+ * @swagger
+ * /api/admin/withdrawals:
+ *   get:
+ *     summary: Withdrawal history (all statuses)
+ *     description: |
+ *       Every real withdrawal (bill payments excluded), newest first, with the
+ *       payout amount and fee. `status`: awaiting (needs a decision), in_transit,
+ *       completed, cancelled (rejected), failed or reversed (both returned to the
+ *       wallet). Pending rows include `destination`: the bank account an approval
+ *       would pay, with its verification state.
+ *     tags: [Admin]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - { in: query, name: status, schema: { type: string, enum: [awaiting, in_transit, completed, cancelled, failed, reversed] } }
+ *       - { in: query, name: search, schema: { type: string }, description: "Owner name, email or phone" }
+ *       - { in: query, name: page, schema: { type: integer, default: 1 } }
+ *       - { in: query, name: limit, schema: { type: integer, default: 20, maximum: 100 } }
+ *     responses:
+ *       200:
+ *         description: "`{ withdrawals, pagination, counts: { awaiting, inTransit } }`"
+ *       400:
+ *         description: Unknown status
+ *       401:
+ *         description: Not authenticated
+ *       403:
+ *         description: Not an admin
+ */
+router.get("/withdrawals", admin.listWithdrawals);
+
+/**
+ * @swagger
+ * /api/admin/withdrawals/{transactionId}/recheck:
+ *   post:
+ *     summary: Ask the provider about an in-transit payout now
+ *     description: |
+ *       What the payout cron does every 5 minutes, on demand. A confirmed transfer
+ *       completes the withdrawal; a failed or reversed one returns the money to
+ *       the wallet.
+ *     tags: [Admin]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - { in: path, name: transactionId, required: true, schema: { type: string } }
+ *     responses:
+ *       200:
+ *         description: "Current payout state"
+ *       404:
+ *         description: Not found
+ *       409:
+ *         description: Not in transit
+ *       502:
+ *         description: Provider unreachable
+ *       401:
+ *         description: Not authenticated
+ *       403:
+ *         description: Not an admin
+ */
+router.post("/withdrawals/:transactionId/recheck", admin.recheckWithdrawal);
+
+/**
+ * @swagger
+ * /api/admin/bill-payments:
+ *   get:
+ *     summary: List bill payments (airtime, data, power, TV)
+ *     description: |
+ *       PINs, meter tokens and raw provider responses are left out.
+ *     tags: [Admin]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - { in: query, name: status, schema: { type: string, enum: [pending, completed, failed, refunded] } }
+ *       - { in: query, name: serviceType, schema: { type: string } }
+ *       - { in: query, name: search, schema: { type: string }, description: "Buyer name, email or phone" }
+ *       - { in: query, name: page, schema: { type: integer, default: 1 } }
+ *       - { in: query, name: limit, schema: { type: integer, default: 20, maximum: 100 } }
+ *     responses:
+ *       200:
+ *         description: "`{ payments, pagination, filters }`"
+ *       400:
+ *         description: Unknown status or serviceType
+ *       401:
+ *         description: Not authenticated
+ *       403:
+ *         description: Not an admin
+ */
+router.get("/bill-payments", admin.listBillPayments);
+
+// ── Verification ─────────────────────────────────────────────────────────────
+
+/**
+ * @swagger
+ * /api/admin/verifications:
+ *   get:
+ *     summary: Verification queue counts
+ *     description: |
+ *       Accounts awaiting email verification, stores awaiting approval, riders
+ *       ready for review (all documents and payout details in) or still
+ *       incomplete, riders with unverified documents, unverified payout bank
+ *       accounts, and withdrawals awaiting a decision whose payout account isn't
+ *       verified.
+ *     tags: [Admin]
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Counts by area
+ *       401:
+ *         description: Not authenticated
+ *       403:
+ *         description: Not an admin
+ */
+router.get("/verifications", admin.getVerificationSummary);
+
+/**
+ * @swagger
+ * /api/admin/bank-accounts:
+ *   get:
+ *     summary: List payout bank accounts across wallets
+ *     description: |
+ *       Unverified accounts on wallets with the most money first. `nameCheck`
+ *       compares the account name the owner typed with their profile name.
+ *     tags: [Admin]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - { in: query, name: verified, schema: { type: boolean } }
+ *       - { in: query, name: search, schema: { type: string }, description: "Owner, account number or account name" }
+ *       - { in: query, name: page, schema: { type: integer, default: 1 } }
+ *       - { in: query, name: limit, schema: { type: integer, default: 20, maximum: 100 } }
+ *     responses:
+ *       200:
+ *         description: "`{ accounts, pagination }`"
+ *       400:
+ *         description: Bad verified value
+ *       401:
+ *         description: Not authenticated
+ *       403:
+ *         description: Not an admin
+ */
+router.get("/bank-accounts", admin.listBankAccounts);
+
+/**
+ * @swagger
+ * /api/admin/wallets/{id}/bank-accounts/{accountId}/resolve:
+ *   post:
+ *     summary: Check a payout account with the bank
+ *     description: |
+ *       Asks the payment provider who holds the account and records the answer.
+ *       Returns how it compares with the stored account name and the owner's name
+ *       (`match` / `partial` / `mismatch`). Required before verifying.
+ *     tags: [Admin]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string } }
+ *       - { in: path, name: accountId, required: true, schema: { type: string } }
+ *     responses:
+ *       200:
+ *         description: "`{ resolvedName, storedName, ownerName, matchesStoredName, matchesOwner }`"
+ *       400:
+ *         description: Malformed id, or no bank code to look up
+ *       404:
+ *         description: Not found
+ *       502:
+ *         description: Provider lookup failed
+ *       401:
+ *         description: Not authenticated
+ *       403:
+ *         description: Not an admin
+ */
+router.post("/wallets/:id/bank-accounts/:accountId/resolve", admin.resolveBankAccount);
+
+/**
+ * @swagger
+ * /api/admin/wallets/{id}/bank-accounts/{accountId}/verification:
+ *   put:
+ *     summary: Mark a payout account verified or unverified
+ *     description: |
+ *       Verifying needs a provider lookup from the last 30 minutes (…/resolve) and
+ *       records the bank's account name. Editing the account later clears it.
+ *     tags: [Admin]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string } }
+ *       - { in: path, name: accountId, required: true, schema: { type: string } }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [verified]
+ *             properties:
+ *               verified: { type: boolean }
+ *               note: { type: string }
+ *     responses:
+ *       200:
+ *         description: "Updated account"
+ *       400:
+ *         description: Malformed id or body
+ *       404:
+ *         description: Not found
+ *       409:
+ *         description: No fresh lookup, or the account changed meanwhile
+ *       401:
+ *         description: Not authenticated
+ *       403:
+ *         description: Not an admin
+ */
+router.put("/wallets/:id/bank-accounts/:accountId/verification", admin.setBankAccountVerification);
+
+// ── Moderation ───────────────────────────────────────────────────────────────
+
+/**
+ * @swagger
+ * /api/admin/products:
+ *   get:
+ *     summary: List every product (any status, any shop)
+ *     tags: [Admin]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - { in: query, name: search, schema: { type: string }, description: "Title, SKU or brand" }
+ *       - { in: query, name: store, schema: { type: string } }
+ *       - { in: query, name: status, schema: { type: string, enum: [active, hidden] } }
+ *       - { in: query, name: moderated, schema: { type: boolean }, description: "Only (or no) admin takedowns" }
+ *       - { in: query, name: page, schema: { type: integer, default: 1 } }
+ *       - { in: query, name: limit, schema: { type: integer, default: 20, maximum: 100 } }
+ *     responses:
+ *       200:
+ *         description: "`{ products, pagination, counts: { moderated } }`"
+ *       400:
+ *         description: Bad filter
+ *       401:
+ *         description: Not authenticated
+ *       403:
+ *         description: Not an admin
+ */
+router.get("/products", admin.listProducts);
+
+/**
+ * @swagger
+ * /api/admin/products/{id}/moderation:
+ *   put:
+ *     summary: Take a product down or restore it
+ *     description: |
+ *       A takedown sets the product to `hidden` (off every listing and checkout)
+ *       and locks it: the seller's update and bulk-unhide refuse to change it.
+ *       Restoring puts back the status it had before.
+ *     tags: [Admin]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string } }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [hidden]
+ *             properties:
+ *               hidden: { type: boolean }
+ *               reason: { type: string, description: Required when taking down }
+ *     responses:
+ *       200:
+ *         description: Updated
+ *       400:
+ *         description: Bad body or missing reason
+ *       404:
+ *         description: Not found
+ *       409:
+ *         description: Already in that state
+ *       401:
+ *         description: Not authenticated
+ *       403:
+ *         description: Not an admin
+ */
+router.put("/products/:id/moderation", admin.setProductModeration);
+
+/**
+ * @swagger
+ * /api/admin/reviews/{kind}:
+ *   get:
+ *     summary: List product reviews or rider ratings
+ *     description: |
+ *       `kind` is `product` or `rider`. Rider ratings include buyer reports.
+ *     tags: [Admin]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - { in: path, name: kind, required: true, schema: { type: string, enum: [product, rider] } }
+ *       - { in: query, name: status, schema: { type: string, enum: [active, hidden, reported] } }
+ *       - { in: query, name: search, schema: { type: string }, description: "Review text" }
+ *       - { in: query, name: page, schema: { type: integer, default: 1 } }
+ *       - { in: query, name: limit, schema: { type: integer, default: 20, maximum: 100 } }
+ *     responses:
+ *       200:
+ *         description: "`{ reviews, pagination, counts: { reported } }`"
+ *       400:
+ *         description: Bad status
+ *       404:
+ *         description: Unknown kind
+ *       401:
+ *         description: Not authenticated
+ *       403:
+ *         description: Not an admin
+ */
+router.get("/reviews/:kind", admin.listReviews);
+
+/**
+ * @swagger
+ * /api/admin/reviews/{kind}/{id}/status:
+ *   put:
+ *     summary: Hide or restore a review
+ *     description: |
+ *       Hidden reviews drop out of the product's or rider's average.
+ *     tags: [Admin]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - { in: path, name: kind, required: true, schema: { type: string, enum: [product, rider] } }
+ *       - { in: path, name: id, required: true, schema: { type: string } }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [status]
+ *             properties:
+ *               status: { type: string, enum: [active, hidden] }
+ *               reason: { type: string }
+ *     responses:
+ *       200:
+ *         description: Updated
+ *       400:
+ *         description: Bad status or id
+ *       404:
+ *         description: Not found
+ *       401:
+ *         description: Not authenticated
+ *       403:
+ *         description: Not an admin
+ */
+router.put("/reviews/:kind/:id/status", admin.setReviewStatus);
+
+/**
+ * @swagger
+ * /api/admin/categories:
+ *   get:
+ *     summary: Categories with product and subcategory counts
+ *     description: |
+ *       Create, update and delete through `/api/product/create-category`,
+ *       `/update-category` and `DELETE /api/product/category`.
+ *     tags: [Admin]
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Categories with `productCount` and `childCount`
+ *       401:
+ *         description: Not authenticated
+ *       403:
+ *         description: Not an admin
+ */
+router.get("/categories", admin.listCategories);
+
 router.get("/withdrawals/pending", getPendingWithdrawals);
 router.post("/withdrawals/:transactionId/process", processWithdrawal);
 router.get("/withdrawals/stats", getWithdrawalStats);
@@ -1236,6 +1817,7 @@ const LEVEL_SETS = {
  *       - in: query
  *         name: resourceId
  *         schema: { type: string }
+ *         description: An ObjectId resource, or a string reference such as a ledger transactionId
  *       - in: query
  *         name: status
  *         schema: { type: string, enum: [success, failed] }
@@ -1261,7 +1843,7 @@ const LEVEL_SETS = {
  *       200:
  *         description: Success
  *       400:
- *         description: Malformed userId/resourceId, or an invalid/inverted date range
+ *         description: Malformed userId, or an invalid/inverted date range
  *       401:
  *         description: Not authenticated
  *       403:
@@ -1281,10 +1863,8 @@ router.get(
       endDate,
     } = req.query;
 
-    for (const [name, value] of [["userId", userId], ["resourceId", resourceId]]) {
-      if (value !== undefined && !mongoose.isValidObjectId(value)) {
-        return res.status(400).json({ success: false, message: `${name} must be a valid id` });
-      }
+    if (userId !== undefined && !mongoose.isValidObjectId(userId)) {
+      return res.status(400).json({ success: false, message: "userId must be a valid id" });
     }
     const dates = dateRangeParam(startDate, endDate);
     if (dates.error) return res.status(400).json({ success: false, message: dates.error });
@@ -1294,7 +1874,12 @@ router.get(
     if (actionRx) filter.action = actionRx;
     if (userId) filter["actor.userId"] = userId;
     if (typeof resourceType === "string" && resourceType) filter["resource.type"] = resourceType;
-    if (resourceId) filter["resource.id"] = resourceId;
+    // resourceId matches an ObjectId resource or a string ref (e.g. a ledger transactionId).
+    if (typeof resourceId === "string" && resourceId) {
+      filter.$or = mongoose.isValidObjectId(resourceId)
+        ? [{ "resource.id": resourceId }, { "resource.ref": resourceId }]
+        : [{ "resource.ref": resourceId }];
+    }
     if (typeof status === "string" && status) filter.status = status;
     if (typeof requestId === "string" && requestId) filter.requestId = requestId;
     if (dates.range) filter.createdAt = dates.range;

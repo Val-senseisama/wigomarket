@@ -79,6 +79,14 @@ const walletSchema = new mongoose.Schema(
           isDefault: { type: Boolean, default: false },
           isVerified: { type: Boolean, default: false },
           verifiedAt: Date,
+          // Set by an admin (PUT /api/admin/wallets/:id/bank-accounts/:accountId/verification)
+          // after checking the account with the payment provider.
+          verifiedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+          verifiedName: String, // the provider's account name at verification
+          // Latest provider name lookup (POST …/resolve). Verifying requires a
+          // fresh one, so an admin always confirms what the bank actually says.
+          lastResolvedName: String,
+          lastResolvedAt: Date,
         },
       ],
       validate: {

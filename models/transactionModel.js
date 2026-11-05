@@ -396,13 +396,8 @@ transactionSchema.methods.reverse = async function (
     }
   }
 
-  // 4. Audit the reversal action
-  require("../services/auditService").error({
-    action: "transaction.reversed",
-    resource: { type: "transaction", id: this.transactionId },
-    metadata: { reason, reversedBy, reversalId: reversal.transactionId },
-  });
-
+  // Auditing is the caller's job, inside the same session
+  // (services/transactionReversalService).
   return reversal;
 };
 

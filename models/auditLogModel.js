@@ -32,6 +32,10 @@ const auditLogSchema = new mongoose.Schema(
         index: true,
       },
       id: { type: mongoose.Schema.Types.ObjectId, index: true },
+      // Non-ObjectId identifiers (ledger transactionIds such as "TXN_…",
+      // payout references). auditService moves them here; passing one as `id`
+      // used to fail the cast and silently drop the whole entry.
+      ref: { type: String, index: true, sparse: true },
       displayName: { type: String }, // human-readable: order #ABC123, product "Red Shoes"
     },
 

@@ -3,6 +3,8 @@ const mongoose = require("mongoose");
 const Transaction = require("../models/transactionModel");
 const Wallet = require("../models/walletModel");
 const VATConfig = require("../models/vatConfigModel");
+const reversalService = require("../services/transactionReversalService");
+const audit = require("../services/auditService");
 const Order = require("../models/orderModel");
 const User = require("../models/userModel");
 const { MakeID } = require("../Helpers/Helpers");
@@ -495,52 +497,22 @@ const getVATSummary = asyncHandler(async (req, res) => {
  * @param {string} req.body.reason - Reason for reversal
  * @returns {Object} - Reversal result
  */
+// Guarded: only internal-only transaction types can be reversed, and the
+// reversal is audited in the same database transaction. See
+// services/transactionReversalService for why.
 const reverseTransaction = asyncHandler(async (req, res) => {
-  const { transactionId } = req.params;
-  const { reason } = req.body;
-  const { _id } = req.user; // Admin user
-
   try {
-    const transaction = await Transaction.findOne({ transactionId });
-
-    if (!transaction) {
-      return res.status(404).json({
-        success: false,
-        message: "Transaction not found",
-      });
-    }
-
-    if (transaction.status !== "completed") {
-      return res.status(400).json({
-        success: false,
-        message: "Only completed transactions can be reversed",
-      });
-    }
-
-    const session = await mongoose.startSession();
-    let reversedTransaction;
-    try {
-      await session.withTransaction(async () => {
-        reversedTransaction = await transaction.reverse(reason, _id, session);
-      });
-    } finally {
-      await session.endSession();
-    }
-
-    res.json({
-      success: true,
-      message: "Transaction reversed successfully",
-      data: reversedTransaction,
-    });
-
-    audit.log({
-      action: "finance.transaction_reversed",
+    const { reversal } = await reversalService.reverseTransaction({
+      transactionId: req.params.transactionId,
+      reason: req.body?.reason,
       actor: audit.actor(req),
-      resource: { type: "transaction", id: transactionId },
-      metadata: { reason, reversedId: reversedTransaction.transactionId },
     });
-  } catch (error) {
-    throw new Error(error.message);
+    res.json({ success: true, message: "Transaction reversed successfully", data: reversal });
+  } catch (err) {
+    if (err instanceof reversalService.ReversalError) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
+    throw err;
   }
 });
 

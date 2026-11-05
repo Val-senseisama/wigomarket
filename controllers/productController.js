@@ -265,30 +265,40 @@ const getProductsByCategory = asyncHandler(async (req, res) => {
  * @throws {Error} - Throws error if category ID is invalid
  */
 const deleteProductCategory = asyncHandler(async (req, res) => {
-  const { id } = req.body; // Assuming category ID is passed as a URL parameter
-
-  // Validate the category ID
+  const { id } = req.body;
   validateMongodbId(id);
 
-  try {
-    // Optionally, you can delete all products associated with this category
-    await Product.deleteMany({ category: id });
-
-    const deletedCategory = await Category.findByIdAndDelete(id);
-    if (!deletedCategory) {
-      return res.status(404).json({ message: "Category not found" });
-    }
-
-    audit.log({
-      action: "product.category_deleted",
-      actor: audit.actor(req),
-      resource: { type: "category", id: id },
+  // This used to delete every product in the category — sellers' listings,
+  // without the cart/order cleanup — and orphan its subcategories. Refuse
+  // instead; the admin moves or removes those first.
+  const [productCount, childCount] = await Promise.all([
+    Product.countDocuments({ category: id }),
+    Category.countDocuments({ parent: id }),
+  ]);
+  if (productCount || childCount) {
+    const parts = [
+      productCount && `${productCount} product${productCount === 1 ? "" : "s"}`,
+      childCount && `${childCount} subcategor${childCount === 1 ? "y" : "ies"}`,
+    ].filter(Boolean);
+    return res.status(409).json({
+      success: false,
+      message: `This category still has ${parts.join(" and ")}. Move them to another category first.`,
+      data: { productCount, childCount },
     });
-    await bumpCategoryCacheVersion();
-    res.json({ message: "Category deleted successfully" });
-  } catch (error) {
-    throw new Error(error);
   }
+
+  const deletedCategory = await Category.findByIdAndDelete(id);
+  if (!deletedCategory) {
+    return res.status(404).json({ success: false, message: "Category not found" });
+  }
+
+  audit.log({
+    action: "product.category_deleted",
+    actor: audit.actor(req),
+    resource: { type: "category", id, displayName: deletedCategory.name },
+  });
+  await bumpCategoryCacheVersion();
+  res.json({ success: true, message: "Category deleted successfully" });
 });
 /**
  * @function getProductCategories
@@ -729,6 +739,13 @@ const updateProduct = asyncHandler(async (req, res) => {
   if (req.body.status !== undefined && !PRODUCT_STATUSES.includes(req.body.status)) {
     return invalid(res, `status must be one of: ${PRODUCT_STATUSES.join(", ")}`);
   }
+  // An admin takedown can only be lifted by an admin.
+  if (existing.moderation?.hidden && req.body.status !== undefined && req.body.status !== "hidden") {
+    return res.status(403).json({
+      success: false,
+      message: `WigoMarket has taken this product down${existing.moderation.reason ? `: ${existing.moderation.reason}` : ""}. Contact support to have it reviewed.`,
+    });
+  }
 
   // A product cannot change shape after creation: turning a single product into
   // a variable one (or back) would leave existing carts and orders pointing at
@@ -1029,14 +1046,27 @@ const bulkUpdateProducts = asyncHandler(async (req, res) => {
   // Only the caller's own products are ever touched. Ids that belong to another
   // store — or no longer exist — are reported back as skipped rather than
   // failing the whole batch, so one stale row in the grid cannot block the rest.
-  const owned = await Product.find(
+  const ownedAll = await Product.find(
     { _id: { $in: ids }, store: req.store },
-    "_id title status",
+    "_id title status moderation.hidden",
   ).lean();
+
+  // Admin takedowns can't be unhidden by the seller; report them as skipped.
+  const locked = action === "unhide" ? ownedAll.filter((p) => p.moderation?.hidden) : [];
+  const lockedSet = new Set(locked.map((p) => String(p._id)));
+  const owned = ownedAll.filter((p) => !lockedSet.has(String(p._id)));
 
   const ownedIds = owned.map((p) => p._id);
   const ownedSet = new Set(ownedIds.map(String));
   const skipped = ids.filter((id) => !ownedSet.has(String(id)));
+
+  if (ownedIds.length === 0 && locked.length) {
+    return res.status(403).json({
+      success: false,
+      message: "WigoMarket has taken these products down; contact support to have them reviewed",
+      data: { action, matched: 0, affected: 0, skipped, locked: [...lockedSet] },
+    });
+  }
 
   if (ownedIds.length === 0) {
     return res.status(404).json({
@@ -1086,6 +1116,8 @@ const bulkUpdateProducts = asyncHandler(async (req, res) => {
       affected,
       // Ids that were not in the caller's store, or already gone.
       skipped,
+      // Ids skipped because an admin took them down (unhide only).
+      locked: [...lockedSet],
     },
   });
 });

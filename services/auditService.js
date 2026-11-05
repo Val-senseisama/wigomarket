@@ -103,7 +103,23 @@ function requeue(batch) {
  * logging) for an entry the schema rejects, matching the `ordered: false`
  * behaviour of skipping bad documents rather than failing the whole batch.
  */
-function toDocument(entry) {
+/**
+ * Keep `resource.id` for real ObjectIds and move anything else (a ledger
+ * transactionId, a payout reference) to `resource.ref`, so the entry is
+ * stored instead of failing validation and being dropped.
+ */
+// Ledger statuses whose rows never moved a wallet balance.
+const NO_WALLET_EFFECT = ["processing", "abandoned"];
+
+function normaliseResource(entry) {
+  const resource = entry?.resource;
+  if (!resource || resource.id == null || mongoose.isValidObjectId(resource.id)) return entry;
+  const { id, ...rest } = resource;
+  return { ...entry, resource: { ...rest, ref: rest.ref ?? String(id) } };
+}
+
+function toDocument(rawEntry) {
+  const entry = normaliseResource(rawEntry);
   try {
     const doc = new AuditLog(entry);
     // insertMany applies `timestamps: true`; the native driver does not.
@@ -293,7 +309,7 @@ const audit = {
     },
     session,
   ) {
-    const doc = {
+    const doc = normaliseResource({
       action,
       actor,
       resource,
@@ -302,7 +318,7 @@ const audit = {
       status,
       createdAt: new Date(),
       expiresAt: expiryFor(action),
-    };
+    });
 
     // No session (e.g. a non-transactional caller) — fall back to the buffer
     // rather than failing the operation outright.
@@ -336,6 +352,37 @@ const audit = {
    * Run a consistency check between wallet balances and the transaction ledger
    * @param {string} userId - Optional userId to check specific wallet
    */
+  /**
+   * What a user's wallet should hold according to the ledger: credits minus
+   * debits over every entry carrying their userId whose wallet effect was
+   * applied.
+   *
+   * That is every row except `processing`/`abandoned` (never touched a
+   * wallet). Wallet-debiting rows take effect when they are created — a
+   * withdrawal or bill payment debits the wallet while still `pending` — and
+   * are undone by a *separate* offsetting entry (a refund, a reversal), with
+   * the original then marked cancelled/failed/reversed. Counting only
+   * `completed` rows used to report drift for every pending withdrawal and
+   * every reversed, rejected or failed one.
+   * @param {import("mongoose").Types.ObjectId} userId
+   * @returns {Promise<number>} naira
+   */
+  async ledgerBalance(userId) {
+    const Transaction = require("../models/transactionModel");
+    const [row] = await Transaction.aggregate([
+      { $match: { "entries.userId": userId, status: { $nin: NO_WALLET_EFFECT } } },
+      { $unwind: "$entries" },
+      { $match: { "entries.userId": userId } },
+      {
+        $group: {
+          _id: null,
+          total: { $sum: { $subtract: ["$entries.credit", "$entries.debit"] } },
+        },
+      },
+    ]);
+    return row?.total || 0;
+  },
+
   async verifyWalletHealth(userId = null) {
     const Wallet = require("../models/walletModel");
     const Transaction = require("../models/transactionModel");
@@ -345,21 +392,7 @@ const audit = {
     const wallets = await Wallet.find(query);
 
     for (const wallet of wallets) {
-      const ledgerSum = await Transaction.aggregate([
-        { $match: { "entries.userId": wallet.user, status: "completed" } },
-        { $unwind: "$entries" },
-        { $match: { "entries.userId": wallet.user } },
-        {
-          $group: {
-            _id: null,
-            total: {
-              $sum: { $subtract: ["$entries.credit", "$entries.debit"] },
-            },
-          },
-        },
-      ]);
-
-      const calculatedBalance = ledgerSum[0]?.total || 0;
+      const calculatedBalance = await this.ledgerBalance(wallet.user);
 
       // Compare in whole kobo. The old check tolerated a 1-kobo difference to
       // absorb float noise, which meant genuine sub-kobo drift was invisible

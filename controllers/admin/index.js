@@ -32,6 +32,11 @@ const updateWalletLimits = require("./updateWalletLimits");
 // Ledger
 const { listTransactions, getTransaction } = require("./transactions");
 
+// Finance operations, verification, moderation
+const finance = require("./finance");
+const verification = require("./verification");
+const moderation = require("./moderation");
+
 module.exports = {
   getOverview,
   listUsers,
@@ -55,4 +60,22 @@ module.exports = {
   updateWalletLimits,
   listTransactions,
   getTransaction,
+  reverseTransaction: finance.reverseTransaction,
+  getWallet: finance.getWallet,
+  adjustWallet: finance.adjustWallet,
+  reconcileWallet: finance.reconcileWallet,
+  listWalletDrifts: finance.listWalletDrifts,
+  updateWalletDrift: finance.updateWalletDrift,
+  listWithdrawals: finance.listWithdrawals,
+  recheckWithdrawal: finance.recheckWithdrawal,
+  listBillPayments: finance.listBillPayments,
+  getVerificationSummary: verification.getVerificationSummary,
+  listBankAccounts: verification.listBankAccounts,
+  resolveBankAccount: verification.resolveBankAccount,
+  setBankAccountVerification: verification.setBankAccountVerification,
+  listProducts: moderation.listProducts,
+  setProductModeration: moderation.setProductModeration,
+  listReviews: moderation.listReviews,
+  setReviewStatus: moderation.setReviewStatus,
+  listCategories: moderation.listCategoriesWithCounts,
 };

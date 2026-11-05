@@ -126,7 +126,6 @@ describe("audit and app log query validation", () => {
 
   it.each([
     ["userId=nope", /userId/],
-    ["resourceId=nope", /resourceId/],
     ["startDate=not-a-date", /startDate/],
     ["startDate=2026-02-01&endDate=2026-01-01", /on or before/],
   ])("rejects %s with a 400", async (query, message) => {

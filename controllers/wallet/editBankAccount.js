@@ -105,6 +105,7 @@ const editBankAccount = asyncHandler(async (req, res) => {
 
   // Changing where the money lands invalidates a prior verification.
   const identityChanged =
+    (updates.accountName && updates.accountName !== targetAccount.accountName) ||
     (updates.accountNumber && updates.accountNumber !== targetAccount.accountNumber) ||
     (updates.bankName && updates.bankName !== targetAccount.bankName) ||
     (updates.bankCode && updates.bankCode !== targetAccount.bankCode);
@@ -114,6 +115,11 @@ const editBankAccount = asyncHandler(async (req, res) => {
   if (identityChanged) {
     targetAccount.isVerified = false;
     targetAccount.verifiedAt = undefined;
+    targetAccount.verifiedBy = undefined;
+    targetAccount.verifiedName = undefined;
+    // A name lookup for the old details must not verify the new ones.
+    targetAccount.lastResolvedName = undefined;
+    targetAccount.lastResolvedAt = undefined;
   }
 
   await wallet.save();

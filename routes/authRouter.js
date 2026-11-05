@@ -805,11 +805,20 @@ router.post("/login", loginUser);
  * @swagger
  * /api/user/all-users:
  *   get:
- *     summary: Get all active users (excluding pending users)
- *     description: Get all active users (excluding pending users)
+ *     summary: Get all active users (excluding pending users) — admin only
+ *     description: |
+ *       Lists every non-pending account's name, phone number and roles, so it
+ *       requires an admin (it was previously unauthenticated). The admin
+ *       portal uses the paginated `GET /api/admin/users` instead.
+ *     security:
+ *       - bearerAuth: []
  *     tags:
  *       - Users
  *     responses:
+ *       401:
+ *         description: Not authenticated
+ *       403:
+ *         description: Not an admin
  *       200:
  *         description: Array of user objects with selected fields
  *         content:
@@ -836,7 +845,9 @@ router.post("/login", loginUser);
  *       400:
  *         description: Database operation fails
  */
-router.get("/all-users", getAllUsers);
+// Admin only: it lists every account's name, phone number and roles, and was
+// previously open to anyone.
+router.get("/all-users", authMiddleware, isAdmin, getAllUsers);
 /**
  * @swagger
  * /api/user/status-users:
@@ -1610,6 +1621,8 @@ router.delete("/me", authMiddleware, deleteMyAccount);
  *     responses:
  *       200:
  *         description: User deleted
+ *       400:
+ *         description: Malformed id, or an admin trying to delete their own account
  *         content:
  *           application/json:
  *             schema:

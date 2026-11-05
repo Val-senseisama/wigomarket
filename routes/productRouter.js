@@ -1091,6 +1091,48 @@ router.get("/spec-schemas", getSpecSchemas);
  *         description: Product not found in your store
  */
 router.put("/:id", authMiddleware, isSeller, updateProduct);
+// Must precede DELETE /:id, which would otherwise take "category" as a product id.
+/**
+ * @swagger
+ * /api/product/category:
+ *   delete:
+ *     summary: Delete a product category and its associated products
+ *     description: |
+ *       Delete an empty product category. Refused with 409 while any product
+ *       or subcategory still belongs to it (it used to delete those products).
+ *     tags:
+ *       - Products
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+*             required:
+*               - id
+*             properties:
+*               id:
+*                 type: string
+*                 description: Category ID
+*     responses:
+*       200:
+*         description: Deletion status message
+*         content:
+*           application/json:
+*             schema:
+*               type: object
+*               properties:
+*                 message:
+*                   type: string
+*       400:
+*         description: Category ID is invalid
+*       409:
+*         description: The category still has products or subcategories (counts in data)
+*/
+router.delete("/category", authMiddleware, isAdmin, deleteProductCategory); // Delete product category
+
 /**
  * @swagger
  * /api/product/{id}:
@@ -1500,42 +1542,6 @@ router.get("/get-products", optionalAuthMiddleware, getAllProducts);
  *         description: Retrieval fails
  */
 router.get("/products/category", getProductsByCategory); // Get products by category
-/**
- * @swagger
- * /api/product/category:
- *   delete:
- *     summary: Delete a product category and its associated products
- *     description: Delete a product category and its associated products
- *     tags:
- *       - Products
- *     security:
- *       - bearerAuth: []
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             type: object
-*             required:
-*               - id
-*             properties:
-*               id:
-*                 type: string
-*                 description: Category ID
-*     responses:
-*       200:
-*         description: Deletion status message
-*         content:
-*           application/json:
-*             schema:
-*               type: object
-*               properties:
-*                 message:
-*                   type: string
-*       400:
-*         description: Category ID is invalid
-*/
-router.delete("/category", authMiddleware, isAdmin, deleteProductCategory); // Delete product category
 /**
  * @swagger
  * /api/product/categories:
