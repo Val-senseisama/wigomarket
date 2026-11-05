@@ -24,6 +24,12 @@ const setUserStatus = asyncHandler(async (req, res) => {
     throw new Error(`status must be one of: ${VALID_STATUSES.join(", ")}`);
   }
 
+  // Blocking or un-activating yourself ends your own admin access.
+  if (String(id) === String(req.user._id)) {
+    res.status(400);
+    throw new Error("You can't change your own account status");
+  }
+
   const user = await User.findById(id).select("status isBlocked email");
   if (!user) {
     res.status(404);

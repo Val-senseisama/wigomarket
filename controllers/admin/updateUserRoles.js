@@ -30,6 +30,12 @@ const updateUserRoles = asyncHandler(async (req, res) => {
     throw new Error(`Invalid role(s): ${invalid.join(", ")}`);
   }
 
+  // An admin dropping their own admin role would lock themselves out mid-session.
+  if (String(id) === String(req.user._id) && !roles.includes("admin")) {
+    res.status(400);
+    throw new Error("You can't remove your own admin role");
+  }
+
   const user = await User.findById(id).select("role activeRole email");
   if (!user) {
     res.status(404);

@@ -13,6 +13,8 @@ const express = require("express");
 const asyncHandler = require("express-async-handler");
 const mongoose = require("mongoose");
 const AuditLog = require("../models/auditLogModel");
+const { containsFilter } = require("../utils/searchRegex");
+const { parseDateBound } = require("../utils/dateRange");
 const { authMiddleware, isAdmin } = require("../middleware/authMiddleware");
 const admin = require("../controllers/admin");
 const refunds = require("../controllers/refund/admin");
@@ -194,6 +196,8 @@ router.get("/users/:id", admin.getUserDetail);
  *     responses:
  *       200:
  *         description: Success
+ *       400:
+ *         description: Empty or unknown roles, a malformed id, or removing your own admin role
  *       401:
  *         description: Not authenticated
  *       403:
@@ -232,6 +236,8 @@ router.put("/users/:id/roles", admin.updateUserRoles);
  *     responses:
  *       200:
  *         description: Success
+ *       400:
+ *         description: Unknown status, a malformed id, or changing your own account status
  *       401:
  *         description: Not authenticated
  *       403:
@@ -256,6 +262,10 @@ router.put("/users/:id/status", admin.setUserStatus);
  *         name: status
  *         schema: { type: string, enum: [pending, approved, rejected, suspended] }
  *       - in: query
+ *         name: search
+ *         schema: { type: string }
+ *         description: Rider name, email or phone, or vehicle plate number (contains, case-insensitive)
+ *       - in: query
  *         name: page
  *         schema: { type: integer, default: 1, minimum: 1 }
  *       - in: query
@@ -270,6 +280,37 @@ router.put("/users/:id/status", admin.setUserStatus);
  *         description: Not an admin
  */
 router.get("/dispatch-profiles", admin.listDispatchProfiles);
+
+/**
+ * @swagger
+ * /api/admin/dispatch-profiles/{id}:
+ *   get:
+ *     summary: Get one dispatch profile
+ *     description: |
+ *       The rider's profile with documents, payout account, vehicle, rating,
+ *       earnings and `setupLevel`, plus the owning user (name, email, phone,
+ *       status). Read straight from the database, not the profile cache.
+ *     tags: [Admin]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema: { type: string }
+ *     responses:
+ *       200:
+ *         description: The profile
+ *       400:
+ *         description: Malformed id
+ *       401:
+ *         description: Not authenticated
+ *       403:
+ *         description: Not an admin
+ *       404:
+ *         description: Not found
+ */
+router.get("/dispatch-profiles/:id", admin.getDispatchProfile);
 /**
  * @swagger
  * /api/admin/dispatch-profiles/{id}/approve:
@@ -439,6 +480,58 @@ router.put(
  *         description: Not an admin
  */
 router.get("/stores", admin.listStores);
+
+/**
+ * @swagger
+ * /api/admin/stores/{id}:
+ *   get:
+ *     summary: Get one store with product and order counts
+ *     description: |
+ *       The store document (including KYC fields such as `ownerNIN`) with its
+ *       owner, product counts by status (`active` / `hidden`) and order counts
+ *       by canonical status. List the orders with
+ *       `GET /api/admin/orders?store={id}`.
+ *     tags: [Admin]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema: { type: string }
+ *     responses:
+ *       200:
+ *         description: Store detail
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success: { type: boolean }
+ *                 data:
+ *                   type: object
+ *                   properties:
+ *                     store: { type: object }
+ *                     products:
+ *                       type: object
+ *                       properties:
+ *                         total: { type: integer }
+ *                         byStatus: { type: array, items: { type: object, properties: { _id: { type: string }, count: { type: integer } } } }
+ *                     orders:
+ *                       type: object
+ *                       properties:
+ *                         total: { type: integer }
+ *                         byStatus: { type: array, items: { type: object, properties: { _id: { type: string }, count: { type: integer } } } }
+ *       400:
+ *         description: Malformed id
+ *       401:
+ *         description: Not authenticated
+ *       403:
+ *         description: Not an admin
+ *       404:
+ *         description: Not found
+ */
+router.get("/stores/:id", admin.getStoreDetail);
 /**
  * @swagger
  * /api/admin/stores/{id}/status:
@@ -491,6 +584,10 @@ router.put("/stores/:id/status", admin.setStoreStatus);
  *       whole Africa/Lagos day), search (order number or customer name),
  *       sortBy, sortOrder, page, limit.
  *
+ *       Admin-only scoping: `store` limits the list to orders containing that
+ *       store's items, `buyer` to orders placed by that user. The category
+ *       `counts` are scoped the same way.
+ *
  *       Each row's `allowedActions` reflects admin override power, so it can
  *       include transitions a seller or rider could not perform.
  *
@@ -499,11 +596,20 @@ router.put("/stores/:id/status", admin.setStoreStatus);
  *     tags: [Admin]
  *     security:
  *       - bearerAuth: []
+ *     parameters:
+ *       - in: query
+ *         name: store
+ *         schema: { type: string }
+ *         description: Store id; only orders containing this store's items
+ *       - in: query
+ *         name: buyer
+ *         schema: { type: string }
+ *         description: User id; only orders placed by this buyer
  *     responses:
  *       200:
  *         description: Paginated list of order rows with category counts
  *       400:
- *         description: Unknown `category` or `status` value, unparseable `dateFrom`/`dateTo`, or `dateFrom` after `dateTo`
+ *         description: Unknown `category` or `status` value, unparseable `dateFrom`/`dateTo`, `dateFrom` after `dateTo`, or a malformed `store`/`buyer` id
  */
 router.get("/orders", admin.listOrders);
 
@@ -584,7 +690,11 @@ router.post("/orders/:id/contact", admin.contactCustomer);
  *     parameters:
  *       - in: query
  *         name: status
- *         schema: { type: string, enum: [active, frozen, closed] }
+ *         schema: { type: string, enum: [active, suspended, frozen, closed] }
+ *       - in: query
+ *         name: search
+ *         schema: { type: string }
+ *         description: Owner name, email or phone (contains, case-insensitive)
  *       - in: query
  *         name: page
  *         schema: { type: integer, default: 1, minimum: 1 }
@@ -678,6 +788,75 @@ router.put("/wallets/:id/status", admin.setWalletStatus);
 router.put("/wallets/:id/limits", admin.updateWalletLimits);
 
 // ── Withdrawals (handlers shared with the wallet flow) ─────────────────────────
+
+/**
+ * @swagger
+ * /api/admin/transactions:
+ *   get:
+ *     summary: Browse the ledger
+ *     description: |
+ *       Read-only, newest-first list of double-entry ledger transactions with
+ *       their entries (entry `userId` populated with name and email). Amounts
+ *       are returned exactly as stored. `data.filters` lists the valid
+ *       `type`, `status` and `account` values.
+ *
+ *       Given both `account` and `userId`, only transactions with an entry
+ *       matching **both** are returned (e.g. one seller's wallet).
+ *     tags: [Admin]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - { in: query, name: type, schema: { type: string } }
+ *       - { in: query, name: status, schema: { type: string } }
+ *       - { in: query, name: account, schema: { type: string }, description: "Entry account, e.g. wallet_vendor" }
+ *       - { in: query, name: userId, schema: { type: string }, description: User on any entry }
+ *       - { in: query, name: orderId, schema: { type: string }, description: Transactions related to this order }
+ *       - { in: query, name: search, schema: { type: string }, description: Prefix of transactionId or reference }
+ *       - { in: query, name: dateFrom, schema: { type: string }, description: "ISO date; a bare date covers the whole Africa/Lagos day" }
+ *       - { in: query, name: dateTo, schema: { type: string } }
+ *       - { in: query, name: page, schema: { type: integer, default: 1, minimum: 1 } }
+ *       - { in: query, name: limit, schema: { type: integer, default: 25, minimum: 1, maximum: 100 } }
+ *     responses:
+ *       200:
+ *         description: "`{ transactions, pagination, filters }`"
+ *       400:
+ *         description: Unknown type/status/account, malformed id, or bad date range
+ *       401:
+ *         description: Not authenticated
+ *       403:
+ *         description: Not an admin
+ */
+router.get("/transactions", admin.listTransactions);
+
+/**
+ * @swagger
+ * /api/admin/transactions/{transactionId}:
+ *   get:
+ *     summary: Get one ledger transaction
+ *     description: |
+ *       The transaction (entries and audit users populated) plus `related`:
+ *       transactions that offset it — reversals, refunds of a payment, or the
+ *       wallet refund of a rejected withdrawal (matched on
+ *       `metadata.originalTransactionId`).
+ *     tags: [Admin]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: transactionId
+ *         required: true
+ *         schema: { type: string }
+ *     responses:
+ *       200:
+ *         description: "`{ transaction, related }`"
+ *       401:
+ *         description: Not authenticated
+ *       403:
+ *         description: Not an admin
+ *       404:
+ *         description: Not found
+ */
+router.get("/transactions/:transactionId", admin.getTransaction);
 
 router.get("/withdrawals/pending", getPendingWithdrawals);
 router.post("/withdrawals/:transactionId/process", processWithdrawal);
@@ -983,6 +1162,28 @@ function getAppLogsCollection() {
 }
 
 // Level hierarchy: requesting 'warn' returns warn + error, etc.
+/** Positive integer from a query value, clamped to [1, max]; `fallback` when absent or not a number. */
+const intParam = (raw, fallback, max = Infinity) => {
+  const n = parseInt(raw, 10);
+  return Number.isNaN(n) ? fallback : Math.min(max, Math.max(1, n));
+};
+
+/**
+ * `{ $gte, $lte }` for startDate/endDate, or `{ error }` for a bad value.
+ * Bare YYYY-MM-DD dates cover the whole Lagos day (see utils/dateRange).
+ */
+const dateRangeParam = (startDate, endDate) => {
+  const from = parseDateBound(startDate, "start");
+  const to = parseDateBound(endDate, "end");
+  if (from === false) return { error: "startDate must be an ISO date, e.g. 2026-10-01" };
+  if (to === false) return { error: "endDate must be an ISO date, e.g. 2026-10-01" };
+  if (from && to && from > to) return { error: "startDate must be on or before endDate" };
+  const range = {};
+  if (from) range.$gte = from;
+  if (to) range.$lte = to;
+  return { range: Object.keys(range).length ? range : null };
+};
+
 const LEVEL_SETS = {
   error: ["error"],
   warn:  ["error", "warn"],
@@ -1044,10 +1245,12 @@ const LEVEL_SETS = {
  *         description: Correlates with the x-request-id of the originating call
  *       - in: query
  *         name: startDate
- *         schema: { type: string, format: date-time }
+ *         schema: { type: string }
+ *         description: ISO date or date-time; a bare date starts at 00:00 Africa/Lagos
  *       - in: query
  *         name: endDate
- *         schema: { type: string, format: date-time }
+ *         schema: { type: string }
+ *         description: ISO date or date-time; a bare date ends at 23:59:59 Africa/Lagos
  *       - in: query
  *         name: page
  *         schema: { type: integer, default: 1 }
@@ -1057,6 +1260,8 @@ const LEVEL_SETS = {
  *     responses:
  *       200:
  *         description: Success
+ *       400:
+ *         description: Malformed userId/resourceId, or an invalid/inverted date range
  *       401:
  *         description: Not authenticated
  *       403:
@@ -1074,25 +1279,28 @@ router.get(
       requestId,
       startDate,
       endDate,
-      page = 1,
-      limit = 50,
     } = req.query;
 
-    const filter = {};
-    if (action) filter.action = { $regex: action, $options: "i" };
-    if (userId) filter["actor.userId"] = userId;
-    if (resourceType) filter["resource.type"] = resourceType;
-    if (resourceId) filter["resource.id"] = resourceId;
-    if (status) filter.status = status;
-    if (requestId) filter.requestId = requestId;
-    if (startDate || endDate) {
-      filter.createdAt = {};
-      if (startDate) filter.createdAt.$gte = new Date(startDate);
-      if (endDate) filter.createdAt.$lte = new Date(endDate);
+    for (const [name, value] of [["userId", userId], ["resourceId", resourceId]]) {
+      if (value !== undefined && !mongoose.isValidObjectId(value)) {
+        return res.status(400).json({ success: false, message: `${name} must be a valid id` });
+      }
     }
+    const dates = dateRangeParam(startDate, endDate);
+    if (dates.error) return res.status(400).json({ success: false, message: dates.error });
 
-    const pageNum = Math.max(1, parseInt(page, 10));
-    const pageSize = Math.min(100, Math.max(1, parseInt(limit, 10)));
+    const filter = {};
+    const actionRx = containsFilter(action);
+    if (actionRx) filter.action = actionRx;
+    if (userId) filter["actor.userId"] = userId;
+    if (typeof resourceType === "string" && resourceType) filter["resource.type"] = resourceType;
+    if (resourceId) filter["resource.id"] = resourceId;
+    if (typeof status === "string" && status) filter.status = status;
+    if (typeof requestId === "string" && requestId) filter.requestId = requestId;
+    if (dates.range) filter.createdAt = dates.range;
+
+    const pageNum = intParam(req.query.page, 1);
+    const pageSize = intParam(req.query.limit, 50, 100);
     const skip = (pageNum - 1) * pageSize;
 
     const [logs, total] = await Promise.all([
@@ -1119,44 +1327,7 @@ router.get(
   }),
 );
 
-/**
- * GET /api/admin/audit-logs/:id
- * Retrieve a single audit log entry.
- */
-/**
- * @swagger
- * /api/admin/audit-logs/{id}:
- *   get:
- *     summary: Retrieve a single audit log entry
- *     tags: [Admin]
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: path
- *         name: id
- *         required: true
- *         schema: { type: string }
- *     responses:
- *       200:
- *         description: Success
- *       401:
- *         description: Not authenticated
- *       403:
- *         description: Not an admin
- *       404:
- *         description: Log entry not found
- */
-router.get(
-  "/audit-logs/:id",
-  asyncHandler(async (req, res) => {
-    const log = await AuditLog.findById(req.params.id).lean();
-    if (!log) {
-      return res.status(404).json({ success: false, message: "Log entry not found" });
-    }
-    res.json({ success: true, data: log });
-  }),
-);
-
+// Registered before /audit-logs/:id so "summary" isn't captured as an id.
 /**
  * GET /api/admin/audit-logs/summary
  * Aggregated counts by action for the last 30 days — useful for dashboards.
@@ -1207,6 +1378,45 @@ router.get(
     });
   }),
 );
+
+/**
+ * GET /api/admin/audit-logs/:id
+ * Retrieve a single audit log entry.
+ */
+/**
+ * @swagger
+ * /api/admin/audit-logs/{id}:
+ *   get:
+ *     summary: Retrieve a single audit log entry
+ *     tags: [Admin]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema: { type: string }
+ *     responses:
+ *       200:
+ *         description: Success
+ *       401:
+ *         description: Not authenticated
+ *       403:
+ *         description: Not an admin
+ *       404:
+ *         description: Log entry not found
+ */
+router.get(
+  "/audit-logs/:id",
+  asyncHandler(async (req, res) => {
+    const log = await AuditLog.findById(req.params.id).lean();
+    if (!log) {
+      return res.status(404).json({ success: false, message: "Log entry not found" });
+    }
+    res.json({ success: true, data: log });
+  }),
+);
+
 
 // ── Application logs (Winston → MongoDB transport) ────────────────────────────
 
@@ -1259,6 +1469,8 @@ router.get(
  *     responses:
  *       200:
  *         description: Success
+ *       400:
+ *         description: Invalid or inverted startDate/endDate
  *       401:
  *         description: Not authenticated
  *       403:
@@ -1275,9 +1487,10 @@ router.get(
       search,
       startDate,
       endDate,
-      page = 1,
-      limit = 100,
     } = req.query;
+
+    const dates = dateRangeParam(startDate, endDate);
+    if (dates.error) return res.status(400).json({ success: false, message: dates.error });
 
     let collection;
     try {
@@ -1289,18 +1502,15 @@ router.get(
       });
     }
 
-    const levels = LEVEL_SETS[level] || [level];
+    const levels = LEVEL_SETS[level] || [String(level)];
     const filter = { level: { $in: levels } };
-    if (requestId) filter["meta.requestId"] = requestId;
-    if (search) filter.message = { $regex: search, $options: "i" };
-    if (startDate || endDate) {
-      filter.timestamp = {};
-      if (startDate) filter.timestamp.$gte = new Date(startDate);
-      if (endDate) filter.timestamp.$lte = new Date(endDate);
-    }
+    if (typeof requestId === "string" && requestId) filter["meta.requestId"] = requestId;
+    const searchRx = containsFilter(search);
+    if (searchRx) filter.message = searchRx;
+    if (dates.range) filter.timestamp = dates.range;
 
-    const pageNum = Math.max(1, parseInt(page, 10));
-    const pageSize = Math.min(200, Math.max(1, parseInt(limit, 10)));
+    const pageNum = intParam(req.query.page, 1);
+    const pageSize = intParam(req.query.limit, 100, 200);
     const skip = (pageNum - 1) * pageSize;
 
     const [logs, total] = await Promise.all([

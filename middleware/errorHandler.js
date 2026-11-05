@@ -20,7 +20,16 @@ const notFound = (req, res, next) => {
 // ── Centralised error handler ─────────────────────────────────────────────────
 
 const errorHandler = (err, req, res, next) => {
-  const statusCode = res.statusCode === 200 ? 500 : res.statusCode;
+  // A route that set res.status() wins. Otherwise honor a 4xx `statusCode` on
+  // the error (validateMongodbId, the services' *Error classes) and fall back
+  // to 500. `err.status` is deliberately ignored: PaymentProviderError uses it
+  // for the provider's HTTP status, which must not leak through as ours.
+  const statusCode =
+    res.statusCode !== 200
+      ? res.statusCode
+      : Number.isInteger(err.statusCode) && err.statusCode >= 400 && err.statusCode < 500
+        ? err.statusCode
+        : 500;
   const isProd = process.env.NODE_ENV === "production";
 
   // Log full error context server-side (stack trace, request details, user)

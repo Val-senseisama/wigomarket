@@ -251,6 +251,13 @@ const transactionSchema = new mongoose.Schema(
       },
       notes: String,
       tags: [String],
+      // Links a compensating transaction (refund of a payment or of a
+      // rejected withdrawal, or a reversal) to the one it offsets. Must be
+      // declared: undeclared keys under a nested path are silently dropped
+      // by strict mode, which used to lose this link on every write.
+      originalTransactionId: { type: String, index: true, sparse: true },
+      reversalReason: String,
+      reversedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
     },
   },
   {
