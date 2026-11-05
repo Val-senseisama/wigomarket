@@ -19,6 +19,13 @@ const WalletsPage = lazy(() => import('@/pages/finance/WalletsPage'))
 const WithdrawalsPage = lazy(() => import('@/pages/finance/WithdrawalsPage'))
 const RefundsPage = lazy(() => import('@/pages/finance/RefundsPage'))
 const LedgerPage = lazy(() => import('@/pages/finance/LedgerPage'))
+const WalletDetailPage = lazy(() => import('@/pages/finance/WalletDetailPage'))
+const DriftsPage = lazy(() => import('@/pages/finance/DriftsPage'))
+const BillPaymentsPage = lazy(() => import('@/pages/finance/BillPaymentsPage'))
+const VerificationPage = lazy(() => import('@/pages/verification/VerificationPage'))
+const ProductsPage = lazy(() => import('@/pages/catalog/ProductsPage'))
+const CategoriesPage = lazy(() => import('@/pages/catalog/CategoriesPage'))
+const ReviewsPage = lazy(() => import('@/pages/catalog/ReviewsPage'))
 const SupportPage = lazy(() => import('@/pages/support/SupportPage'))
 const AuditLogsPage = lazy(() => import('@/pages/system/AuditLogsPage'))
 const AppLogsPage = lazy(() => import('@/pages/system/AppLogsPage'))
@@ -44,6 +51,13 @@ export default function App() {
         <Route path="/orders/:id" element={<Lazy page={OrderDetailPage} />} />
         <Route path="/dispatch" element={<Lazy page={DispatchPage} />} />
         <Route path="/wallets" element={<Lazy page={WalletsPage} />} />
+        <Route path="/wallets/:id" element={<Lazy page={WalletDetailPage} />} />
+        <Route path="/drifts" element={<Lazy page={DriftsPage} />} />
+        <Route path="/bill-payments" element={<Lazy page={BillPaymentsPage} />} />
+        <Route path="/verification" element={<Lazy page={VerificationPage} />} />
+        <Route path="/products" element={<Lazy page={ProductsPage} />} />
+        <Route path="/categories" element={<Lazy page={CategoriesPage} />} />
+        <Route path="/reviews" element={<Lazy page={ReviewsPage} />} />
         <Route path="/withdrawals" element={<Lazy page={WithdrawalsPage} />} />
         <Route path="/refunds" element={<Lazy page={RefundsPage} />} />
         <Route path="/ledger" element={<Lazy page={LedgerPage} />} />

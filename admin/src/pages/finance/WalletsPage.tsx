@@ -161,13 +161,9 @@ export default function WalletsPage() {
               return (
                 <TableRow key={w._id}>
                   <TableCell>
-                    {userId ? (
-                      <Link className="font-medium underline-offset-4 hover:underline" to={`/users/${userId}`}>
-                        {personName(user)}
-                      </Link>
-                    ) : (
-                      '—'
-                    )}
+                    <Link className="font-medium underline-offset-4 hover:underline" to={`/wallets/${w._id}`}>
+                      {personName(user)}
+                    </Link>
                     <div className="text-xs text-muted-foreground">{user?.email}</div>
                   </TableCell>
                   <TableCell>{user?.role?.map(humanize).join(', ') || '—'}</TableCell>
@@ -185,6 +181,9 @@ export default function WalletsPage() {
                         </Button>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
+                        <DropdownMenuItem asChild>
+                          <Link to={`/wallets/${w._id}`}>Open wallet</Link>
+                        </DropdownMenuItem>
                         <DropdownMenuItem onSelect={() => setEditing(w)}>Edit limits</DropdownMenuItem>
                         {userId && (
                           <DropdownMenuItem asChild>

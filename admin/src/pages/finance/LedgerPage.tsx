@@ -1,5 +1,6 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { X } from 'lucide-react'
+import { FileDown, Undo2, X } from 'lucide-react'
+import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { DetailItem, DetailList, JsonBlock } from '@/components/common/Detail'
 import { FilterBar, FilterSelect, SearchInput } from '@/components/common/Filters'
@@ -8,14 +9,16 @@ import { PaginationBar } from '@/components/common/PaginationBar'
 import { StatusBadge } from '@/components/common/StatusBadge'
 import { TableState } from '@/components/common/TableState'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { errorMessage } from '@/hooks/useAdminMutation'
+import { errorMessage, useAdminMutation } from '@/hooks/useAdminMutation'
+import { useConfirm } from '@/hooks/useConfirm'
 import { useListParams } from '@/hooks/useListParams'
-import { api } from '@/lib/api'
+import { api, downloadFile } from '@/lib/api'
 import { formatDateTime, formatMoney, humanize, personName, refId } from '@/lib/format'
 import { qs } from '@/lib/query'
 import type { LedgerDetail, LedgerList, LedgerTransaction, UserDetail } from '@/types/admin'
@@ -30,7 +33,21 @@ const parties = (t: LedgerTransaction) => {
   return [...seen.values()]
 }
 
+// Must match services/transactionReversalService REVERSIBLE_TYPES.
+const REVERSIBLE_TYPES = ['system_adjustment', 'reconciliation']
+
 function TransactionDetail({ id, onOpen }: { id: string; onOpen: (txn: string) => void }) {
+  const confirm = useConfirm()
+  const reverse = useAdminMutation({
+    mutationFn: (reason: string) =>
+      api<{ data: { reversal: { transactionId: string } } }>(`/api/admin/transactions/${encodeURIComponent(id)}/reverse`, {
+        method: 'POST',
+        body: { reason },
+      }),
+    invalidate: [['admin', 'ledger'], ['admin', 'wallets']],
+    success: 'Transaction reversed',
+    onSuccess: (r) => onOpen(r.data.reversal.transactionId),
+  })
   const { data, isPending, error } = useQuery({
     queryKey: ['admin', 'ledger', 'detail', id],
     queryFn: () => api<{ data: LedgerDetail }>(`/api/admin/transactions/${encodeURIComponent(id)}`).then((r) => r.data),
@@ -51,6 +68,30 @@ function TransactionDetail({ id, onOpen }: { id: string; onOpen: (txn: string) =
         </SheetDescription>
       </SheetHeader>
       <div className="grid gap-6 px-4 pb-6">
+        {t.status === 'completed' && REVERSIBLE_TYPES.includes(t.type) && (
+          <div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() =>
+                confirm.ask(
+                  {
+                    title: `Reverse ${money(t.totalAmount)}?`,
+                    description: 'Books mirrored entries and moves the wallet balances back. The original stays on record, marked reversed.',
+                    destructive: true,
+                    reason: 'required',
+                    confirmLabel: 'Reverse',
+                  },
+                  (reason) => reverse.mutateAsync(reason),
+                )
+              }
+            >
+              <Undo2 />
+              Reverse
+            </Button>
+          </div>
+        )}
+        {confirm.dialog}
         <DetailList className="sm:grid-cols-[8rem_1fr]">
           <DetailItem label="Reference">
             <code className="text-xs break-all">{t.reference}</code>
@@ -212,9 +253,32 @@ export default function LedgerPage() {
 
   const openTxn = (txn: string | null) => set('txn', txn, { resetPage: false })
 
+  const [downloading, setDownloading] = useState(false)
+  const [vatError, setVatError] = useState<string | null>(null)
+  async function downloadVat() {
+    setDownloading(true)
+    setVatError(null)
+    try {
+      await downloadFile(`/api/payment/vat-report${qs({ startDate: filters.dateFrom, endDate: filters.dateTo })}`, 'vat-report.pdf')
+    } catch (err) {
+      setVatError(errorMessage(err))
+    } finally {
+      setDownloading(false)
+    }
+  }
+
   return (
     <>
-      <PageHeader title="Ledger" description="Every double-entry transaction, newest first. Read-only." />
+      <PageHeader
+        title="Ledger"
+        description={vatError ?? 'Every double-entry transaction, newest first.'}
+        actions={
+          <Button variant="outline" size="sm" onClick={downloadVat} disabled={downloading} title="For the date range below; defaults to the last 30 days">
+            <FileDown />
+            {downloading ? 'Preparing…' : 'VAT report'}
+          </Button>
+        }
+      />
       {(filters.userId || filters.orderId) && (
         <div className="mb-4 flex flex-wrap gap-2">
           {filters.userId && (

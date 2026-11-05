@@ -12,8 +12,10 @@ export interface Pagination {
 export type Role = 'buyer' | 'seller' | 'dispatch' | 'admin'
 export const ROLES: Role[] = ['buyer', 'seller', 'dispatch', 'admin']
 
-export type UserStatus = 'active' | 'pending' | 'blocked'
+export type UserStatus = 'active' | 'pending' | 'blocked' | 'deleted'
+/** Statuses an admin can set (deleted is only reached through deletion). */
 export const USER_STATUSES: UserStatus[] = ['active', 'pending', 'blocked']
+export const USER_FILTER_STATUSES: UserStatus[] = ['active', 'pending', 'blocked', 'deleted']
 
 export interface PersonRef {
   _id: string
@@ -375,4 +377,166 @@ export interface LedgerList {
 export interface LedgerDetail {
   transaction: LedgerTransaction
   related: Pick<LedgerTransaction, '_id' | 'transactionId' | 'type' | 'status' | 'totalAmount' | 'currency' | 'createdAt'>[]
+}
+
+export interface BankAccount {
+  _id: string
+  accountName: string
+  accountNumber: string
+  bankName: string
+  bankCode: string | null
+  phoneNumber?: string
+  isDefault: boolean
+  isVerified: boolean
+  verifiedAt: string | null
+  verifiedBy: PersonRef | string | null
+  verifiedName: string | null
+  lastResolvedName: string | null
+  lastResolvedAt: string | null
+}
+
+export interface WalletDrift {
+  _id: string
+  wallet: string
+  user: PersonRef | null
+  walletBalance: number
+  ledgerBalance: number
+  driftKobo: number
+  drift: number
+  status: 'open' | 'investigating' | 'resolved' | 'accepted'
+  occurrences: number
+  firstDetectedAt: string
+  lastDetectedAt: string
+  resolvedAt?: string
+  resolvedBy?: PersonRef | null
+  resolutionNotes?: string
+}
+
+export interface WalletDetail {
+  wallet: Omit<Wallet, 'user'> & {
+    user: PersonRef | null
+    bankAccounts: BankAccount[]
+    withdrawalStats?: {
+      dailyWithdrawn?: { amount?: number; date?: string }
+      monthlyWithdrawn?: { amount?: number; month?: string }
+    }
+    metadata?: { totalEarnings?: number; totalWithdrawals?: number; lastTransactionAt?: string }
+    updatedAt?: string
+  }
+  reconciliation: { ledgerBalance: number; driftKobo: number; openDrift: WalletDrift | null }
+  pendingWithdrawals: number
+}
+
+export type WithdrawalStatus = 'awaiting' | 'in_transit' | 'completed' | 'cancelled' | 'failed' | 'reversed'
+export const WITHDRAWAL_STATUSES: WithdrawalStatus[] = ['awaiting', 'in_transit', 'completed', 'cancelled', 'failed', 'reversed']
+
+export interface WithdrawalRow {
+  transactionId: string
+  reference: string
+  user: PersonRef | null
+  walletId: string | null
+  amount: number
+  fee: number
+  totalDeduction: number
+  currency: string
+  status: WithdrawalStatus
+  payout: { status?: string; provider?: string; reference?: string; providerStatus?: string; message?: string; initiatedAt?: string } | null
+  destination: BankAccount | null
+  notes: string | null
+  approvedBy: PersonRef | null
+  approvedAt: string | null
+  createdAt: string
+}
+
+export interface VerificationSummary {
+  users: { pending: number }
+  stores: { pending: number }
+  riders: { ready: number; incomplete: number; unverifiedDocuments: number }
+  bankAccounts: { total: number; unverified: number; withdrawalsAwaitingToUnverified: number }
+}
+
+export type NameCheck = 'match' | 'partial' | 'mismatch' | 'unknown'
+
+export interface BankAccountRow {
+  walletId: string
+  walletStatus: WalletStatus
+  balance: number
+  currency: string
+  owner: PersonRef | null
+  account: BankAccount
+  nameCheck: NameCheck
+}
+
+export interface BankResolution {
+  resolvedName: string
+  storedName: string
+  ownerName: string | null
+  matchesStoredName: NameCheck
+  matchesOwner: NameCheck
+  resolvedAt: string
+}
+
+export interface BillPayment {
+  _id: string
+  user: PersonRef | null
+  requestId: string
+  transactionRef: string
+  serviceType: string
+  serviceProvider: string
+  amount: number
+  status: 'pending' | 'completed' | 'failed' | 'refunded'
+  recipient: string
+  units?: string
+  createdAt: string
+  completedAt?: string
+  failedAt?: string
+  refundedAt?: string
+}
+
+export interface AdminProduct {
+  _id: string
+  title: string
+  slug: string
+  sku?: string
+  brand?: string
+  images?: (string | { url?: string })[]
+  price: number
+  listedPrice?: number
+  quantity: number
+  sold?: number
+  status: 'active' | 'hidden'
+  moderation?: { hidden?: boolean; reason?: string; by?: PersonRef | null; at?: string; previousStatus?: string }
+  rating?: { average?: number; count?: number }
+  store: { _id: string; name: string; status: StoreStatus; isVisible?: boolean } | null
+  category: { _id: string; name: string } | null
+  createdAt: string
+}
+
+export type ReviewKind = 'product' | 'rider'
+
+export interface AdminReview {
+  _id: string
+  rating: number
+  status: 'active' | 'hidden' | 'reported'
+  createdAt: string
+  moderationNote?: string
+  // product reviews
+  comment?: string
+  user?: PersonRef
+  product?: { _id: string; title: string; slug: string }
+  // rider ratings
+  review?: string
+  customer?: PersonRef
+  deliveryAgent?: PersonRef
+  reports?: { reporter?: PersonRef; reason?: string; reportedAt?: string }[]
+}
+
+export interface AdminCategory {
+  _id: string
+  name: string
+  image: string | null
+  parent: string | null
+  specSchema: string | null
+  productCount: number
+  childCount: number
 }

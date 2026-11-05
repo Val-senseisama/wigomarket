@@ -26,20 +26,25 @@ account's active role to `admin` (`PUT /api/user/change-role`), because every
 
 ## Sections
 
-| Page              | Route          | Backend                                                         |
-| ----------------- | -------------- | --------------------------------------------------------------- |
-| Overview          | `/`            | `GET /api/admin/overview`                                       |
-| Users             | `/users`, `/users/:id` | `/api/admin/users` (+ `/roles`, `/status`)              |
-| Stores            | `/stores`, `/stores/:id` | `/api/admin/stores` (+ `/:id`, `/status`)             |
-| Orders            | `/orders`, `/orders/:id` | `/api/admin/orders` (`?store=`, `?buyer=`), `PUT /api/order/:id/status`, `/contact` |
-| Dispatch riders   | `/dispatch`    | `/api/admin/dispatch-profiles` (+ `/:id`; approve, reject, suspend, verify docs) |
-| Wallets           | `/wallets`     | `/api/admin/wallets` (+ `/status`, `/limits`)                   |
-| Withdrawals       | `/withdrawals` | `/api/admin/withdrawals/pending`, `/stats`, `/:id/process`      |
-| Refund requests   | `/refunds`     | `/api/admin/refund-requests` (+ `/decision`, `/resolve`)        |
-| Ledger            | `/ledger`      | `/api/admin/transactions` (+ `/:transactionId`), read-only      |
-| Support requests  | `/support`     | `/api/admin/support-requests`                                   |
-| Audit log         | `/audit-logs`  | `/api/admin/audit-logs`, `/summary`                             |
-| App logs          | `/app-logs`    | `/api/admin/app-logs`                                           |
+| Page              | Route          | What admins do there                                                       |
+| ----------------- | -------------- | -------------------------------------------------------------------------- |
+| Overview          | `/`            | Work queues and platform counts                                            |
+| Verification      | `/verification`| Queue counts; check payout bank accounts with the bank and verify them     |
+| Users             | `/users/:id`   | Roles, status, delete (anonymise); links to orders, wallet, ledger         |
+| Stores            | `/stores/:id`  | Approve/suspend, owner NIN, product and order counts                       |
+| Orders            | `/orders/:id`  | Status override, message the buyer, scoped by store or buyer               |
+| Dispatch riders   | `/dispatch`    | Verify documents, approve/reject/suspend                                   |
+| Products          | `/products`    | Take a listing down (seller can't undo) or restore it                      |
+| Categories        | `/categories`  | Create/edit/delete (refused while it has products or subcategories)        |
+| Reviews           | `/reviews`     | Hide/restore product reviews and rider ratings; see reports                |
+| Wallets           | `/wallets/:id` | Status, limits, bank accounts, reconcile, manual credit/debit              |
+| Withdrawals       | `/withdrawals` | Approve/reject, history by status, re-check in-transit payouts             |
+| Refund requests   | `/refunds`     | Decide escalations, resolve provider outcomes                              |
+| Ledger            | `/ledger`      | Browse transactions, reverse internal ones, download the VAT report       |
+| Wallet drift      | `/drifts`      | Wallets whose balance doesn't match the ledger; investigate and close      |
+| Bill payments     | `/bill-payments` | Airtime/data/power/TV purchases                                          |
+| Support requests  | `/support`     | Reply and set status                                                       |
+| Audit log / App logs | `/audit-logs`, `/app-logs` | Who did what; server logs                                   |
 
 List filters and the open side panel live in the URL query string, so filtered views
 survive reloads and can be shared.

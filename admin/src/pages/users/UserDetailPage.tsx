@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { ArrowLeft } from 'lucide-react'
 import { useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useConfirm } from '@/hooks/useConfirm'
 import { DetailItem, DetailList } from '@/components/common/Detail'
 import { PageHeader } from '@/components/common/PageHeader'
@@ -13,13 +13,15 @@ import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useAuth } from '@/auth/AuthProvider'
 import { errorMessage, useAdminMutation } from '@/hooks/useAdminMutation'
-import { api } from '@/lib/api'
+import { ApiError, api } from '@/lib/api'
 import { formatDateTime, formatMoney, humanize, personName } from '@/lib/format'
 import { ROLES, USER_STATUSES, type Role, type UserDetail, type UserStatus } from '@/types/admin'
 
 export default function UserDetailPage() {
   const { id = '' } = useParams()
+  const navigate = useNavigate()
   const { user: me } = useAuth()
+  const [blockers, setBlockers] = useState<{ code: string }[] | null>(null)
   const confirm = useConfirm()
 
   const { data, isPending, error } = useQuery({
@@ -40,6 +42,13 @@ export default function UserDetailPage() {
     mutationFn: (vars: { status: UserStatus; reason: string }) =>
       api(`/api/admin/users/${id}/status`, { method: 'PUT', body: { status: vars.status, reason: vars.reason || undefined } }),
     invalidate,
+  })
+
+  const remove = useAdminMutation({
+    mutationFn: () => api(`/api/user/delete/${id}`, { method: 'DELETE' }),
+    invalidate,
+    success: 'Account deleted',
+    onSuccess: () => navigate('/users'),
   })
 
   if (isPending) return <Skeleton className="h-96" />
@@ -195,8 +204,62 @@ export default function UserDetailPage() {
             </DetailList>
           </CardContent>
         </Card>
+
+        {user.status !== 'deleted' && (
+          <Card className="border-destructive/40 lg:col-span-2">
+            <CardHeader>
+              <CardTitle>Delete account</CardTitle>
+              <CardDescription>
+                Anonymises the account (name, email, phone, store and rider profile) and signs them out. Orders and ledger entries are
+                kept. Refused while anything is still open.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="grid gap-3">
+              {blockers && (
+                <ul className="list-disc pl-5 text-sm text-destructive">
+                  {blockers.map((b) => (
+                    <li key={b.code}>{BLOCKER_LABELS[b.code] ?? b.code}</li>
+                  ))}
+                </ul>
+              )}
+              <div>
+                <Button
+                  variant="destructive"
+                  disabled={isSelf}
+                  onClick={() =>
+                    confirm.ask(
+                      { title: `Delete ${user.email}?`, description: "This can't be undone.", destructive: true, confirmLabel: 'Delete account' },
+                      async () => {
+                        setBlockers(null)
+                        try {
+                          await remove.mutateAsync()
+                        } catch (err) {
+                          if (err instanceof ApiError && err.status === 409) {
+                            setBlockers(((err.data as { blockers?: { code: string }[] } | undefined)?.blockers) ?? [])
+                          }
+                          throw err
+                        }
+                      },
+                    )
+                  }
+                >
+                  Delete account
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+        )}
       </div>
       {confirm.dialog}
     </>
   )
+}
+
+const BLOCKER_LABELS: Record<string, string> = {
+  open_orders_as_buyer: 'Has orders as a buyer that are not delivered or cancelled',
+  open_orders_as_seller: 'Their store has orders that are not delivered or cancelled',
+  open_deliveries: 'Has unfinished deliveries as a rider',
+  open_refunds: 'Has open refund requests',
+  wallet_balance: 'Wallet still has a balance (debit it or let them withdraw)',
+  pending_withdrawal: 'Has a withdrawal that has not completed',
 }

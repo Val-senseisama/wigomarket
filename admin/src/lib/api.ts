@@ -5,12 +5,15 @@ const BASE_URL = (import.meta.env.VITE_API_URL ?? '').replace(/\/$/, '')
 export class ApiError extends Error {
   status: number
   requestId?: string
+  /** The response's `data` field, when an error carries details (e.g. 409 blockers). */
+  data?: unknown
 
-  constructor(status: number, message: string, requestId?: string) {
+  constructor(status: number, message: string, requestId?: string, data?: unknown) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.requestId = requestId
+    this.data = data
   }
 }
 
@@ -94,8 +97,30 @@ export async function api<T>(path: string, opts: RequestOptions = {}): Promise<T
       `Request failed (${res.status})`
     const requestId =
       data && typeof data === 'object' && 'requestId' in data ? String(data.requestId) : undefined
-    throw new ApiError(res.status, message, requestId)
+    const details = data && typeof data === 'object' && 'data' in data ? (data as { data: unknown }).data : undefined
+    throw new ApiError(res.status, message, requestId, details)
   }
 
   return data as T
+}
+
+/** Authenticated file download (e.g. a PDF report); saves it in the browser. */
+export async function downloadFile(path: string, fallbackName: string) {
+  const session = loadSession()
+  const res = await fetch(`${BASE_URL}${path}`, {
+    credentials: 'include',
+    headers: session ? { Authorization: `Bearer ${session.token}` } : {},
+  })
+  if (!res.ok) {
+    const data = await res.json().catch(() => null)
+    throw new ApiError(res.status, (data && typeof data === 'object' && 'message' in data && String(data.message)) || `Download failed (${res.status})`)
+  }
+  const disposition = res.headers.get('Content-Disposition') ?? ''
+  const name = /filename="?([^";]+)"?/.exec(disposition)?.[1] ?? fallbackName
+  const url = URL.createObjectURL(await res.blob())
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name
+  a.click()
+  URL.revokeObjectURL(url)
 }

@@ -1,5 +1,11 @@
 import {
   ArrowDownToLine,
+  BadgeCheck,
+  FolderTree,
+  MessageSquareWarning,
+  Package,
+  Receipt,
+  Scale,
   Bike,
   FileClock,
   LayoutDashboard,
@@ -29,7 +35,10 @@ export interface NavGroup {
 export const NAV_GROUPS: NavGroup[] = [
   {
     label: 'General',
-    items: [{ label: 'Overview', to: '/', icon: LayoutDashboard }],
+    items: [
+      { label: 'Overview', to: '/', icon: LayoutDashboard },
+      { label: 'Verification', to: '/verification', icon: BadgeCheck },
+    ],
   },
   {
     label: 'Marketplace',
@@ -41,12 +50,22 @@ export const NAV_GROUPS: NavGroup[] = [
     ],
   },
   {
+    label: 'Catalogue',
+    items: [
+      { label: 'Products', to: '/products', icon: Package },
+      { label: 'Categories', to: '/categories', icon: FolderTree },
+      { label: 'Reviews', to: '/reviews', icon: MessageSquareWarning },
+    ],
+  },
+  {
     label: 'Finance',
     items: [
       { label: 'Wallets', to: '/wallets', icon: Wallet },
       { label: 'Withdrawals', to: '/withdrawals', icon: ArrowDownToLine },
       { label: 'Refund requests', to: '/refunds', icon: RotateCcw },
       { label: 'Ledger', to: '/ledger', icon: ReceiptText },
+      { label: 'Wallet drift', to: '/drifts', icon: Scale },
+      { label: 'Bill payments', to: '/bill-payments', icon: Receipt },
     ],
   },
   {

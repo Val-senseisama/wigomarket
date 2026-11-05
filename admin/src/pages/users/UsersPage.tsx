@@ -11,7 +11,7 @@ import { useListParams } from '@/hooks/useListParams'
 import { api } from '@/lib/api'
 import { formatDate, humanize, personName } from '@/lib/format'
 import { qs } from '@/lib/query'
-import { ROLES, USER_STATUSES, type AdminUser, type Paged } from '@/types/admin'
+import { ROLES, USER_FILTER_STATUSES, type AdminUser, type Paged } from '@/types/admin'
 
 export default function UsersPage() {
   const navigate = useNavigate()
@@ -35,7 +35,7 @@ export default function UsersPage() {
           label="Status"
           value={filters.status}
           onChange={(v) => set('status', v)}
-          options={USER_STATUSES}
+          options={USER_FILTER_STATUSES}
           allLabel="All statuses"
         />
       </FilterBar>
