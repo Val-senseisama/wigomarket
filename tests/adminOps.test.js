@@ -376,6 +376,45 @@ describe("bank account verification", () => {
     expect(list.body.data.accounts.map((a) => String(a.account._id))).toEqual([String(accountId)]);
   });
 
+  it("won't verify an account edited after the bank lookup", async () => {
+    const { auth } = await asAdmin();
+    const { wallet } = await walletWithAccount();
+    const accountId = wallet.bankAccounts[0]._id;
+    const base = `/api/admin/wallets/${wallet._id}/bank-accounts/${accountId}`;
+
+    mockResolveAccount.mockResolvedValueOnce({ accountNumber: "0123456789", accountName: "SELLER ADA", bankCode: "058" });
+    expect((await request(app).post(`${base}/resolve`).set(auth)).status).toBe(200);
+
+    // The owner points the account elsewhere, but the old lookup survives
+    // (e.g. a direct write racing the edit path's clean-up).
+    await Wallet.updateOne(
+      { _id: wallet._id, "bankAccounts._id": accountId },
+      { $set: { "bankAccounts.$.accountNumber": "9999999999" } },
+    );
+
+    const res = await request(app).put(`${base}/verification`).set(auth).send({ verified: true });
+    expect(res.status).toBe(409);
+    expect((await Wallet.findById(wallet._id)).bankAccounts[0].isVerified).toBe(false);
+  });
+
+  it("doesn't record a lookup for details that changed during the provider call", async () => {
+    const { auth } = await asAdmin();
+    const { wallet } = await walletWithAccount();
+    const accountId = wallet.bankAccounts[0]._id;
+    mockResolveAccount.mockImplementationOnce(async () => {
+      await Wallet.updateOne(
+        { _id: wallet._id, "bankAccounts._id": accountId },
+        { $set: { "bankAccounts.$.accountNumber": "9999999999" } },
+      );
+      return { accountNumber: "0123456789", accountName: "SELLER ADA", bankCode: "058" };
+    });
+
+    const res = await request(app).post(`/api/admin/wallets/${wallet._id}/bank-accounts/${accountId}/resolve`).set(auth);
+
+    expect(res.status).toBe(409);
+    expect((await Wallet.findById(wallet._id)).bankAccounts[0].lastResolvedName).toBeUndefined();
+  });
+
   it("reports a provider failure as 502 without verifying", async () => {
     const { auth } = await asAdmin();
     const { wallet } = await walletWithAccount();

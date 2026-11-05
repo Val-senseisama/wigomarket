@@ -1233,6 +1233,8 @@ router.get("/bank-accounts", admin.listBankAccounts);
  *         description: Malformed id, or no bank code to look up
  *       404:
  *         description: Not found
+ *       409:
+ *         description: The account's number or bank code changed during the lookup
  *       502:
  *         description: Provider lookup failed
  *       401:
@@ -1274,7 +1276,7 @@ router.post("/wallets/:id/bank-accounts/:accountId/resolve", admin.resolveBankAc
  *       404:
  *         description: Not found
  *       409:
- *         description: No fresh lookup, or the account changed meanwhile
+ *         description: No lookup from the last 30 minutes for the current number and bank code, or the account changed meanwhile
  *       401:
  *         description: Not authenticated
  *       403:

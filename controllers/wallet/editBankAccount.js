@@ -120,6 +120,8 @@ const editBankAccount = asyncHandler(async (req, res) => {
     // A name lookup for the old details must not verify the new ones.
     targetAccount.lastResolvedName = undefined;
     targetAccount.lastResolvedAt = undefined;
+    targetAccount.lastResolvedAccountNumber = undefined;
+    targetAccount.lastResolvedBankCode = undefined;
   }
 
   await wallet.save();

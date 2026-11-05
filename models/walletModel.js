@@ -87,6 +87,9 @@ const walletSchema = new mongoose.Schema(
           // fresh one, so an admin always confirms what the bank actually says.
           lastResolvedName: String,
           lastResolvedAt: Date,
+          // The details that lookup was for; verifying requires they still match.
+          lastResolvedAccountNumber: String,
+          lastResolvedBankCode: String,
         },
       ],
       validate: {

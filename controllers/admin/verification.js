@@ -218,11 +218,27 @@ const resolveBankAccount = asyncHandler(async (req, res) => {
   }
 
   const now = new Date();
-  // Positional update: don't re-save the whole wallet (balance is $inc-managed).
-  await Wallet.updateOne(
-    { _id: wallet._id, "bankAccounts._id": account._id },
-    { $set: { "bankAccounts.$.lastResolvedName": resolvedName, "bankAccounts.$.lastResolvedAt": now } },
+  // Positional update (balance is $inc-managed, so never re-save the wallet).
+  // Only record the lookup if the account still has the number and bank code
+  // we asked about, and remember which ones they were: an edit racing the
+  // provider call must not inherit this name.
+  const recorded = await Wallet.updateOne(
+    {
+      _id: wallet._id,
+      bankAccounts: { $elemMatch: { _id: account._id, accountNumber: account.accountNumber, bankCode: account.bankCode } },
+    },
+    {
+      $set: {
+        "bankAccounts.$.lastResolvedName": resolvedName,
+        "bankAccounts.$.lastResolvedAt": now,
+        "bankAccounts.$.lastResolvedAccountNumber": account.accountNumber,
+        "bankAccounts.$.lastResolvedBankCode": account.bankCode,
+      },
+    },
   );
+  if (!recorded.matchedCount) {
+    return res.status(409).json({ success: false, message: "The account changed during the lookup; check it again" });
+  }
 
   audit.log({
     action: "admin.bank_account_resolved",
@@ -254,10 +270,13 @@ const setBankAccountVerification = asyncHandler(async (req, res) => {
 
   if (verified) {
     const fresh = account.lastResolvedAt && Date.now() - new Date(account.lastResolvedAt).getTime() < RESOLUTION_TTL_MS;
-    if (!account.lastResolvedName || !fresh) {
+    // The lookup must be for exactly these details, not ones edited since.
+    const sameDetails =
+      account.lastResolvedAccountNumber === account.accountNumber && account.lastResolvedBankCode === account.bankCode;
+    if (!account.lastResolvedName || !fresh || !sameDetails) {
       return res.status(409).json({
         success: false,
-        message: "Check the account with the bank first (POST …/resolve); lookups older than 30 minutes don't count",
+        message: "Check the account with the bank first (POST …/resolve); lookups older than 30 minutes, or for earlier account details, don't count",
       });
     }
   }
@@ -275,9 +294,20 @@ const setBankAccountVerification = asyncHandler(async (req, res) => {
     ? {}
     : { "bankAccounts.$.verifiedAt": "", "bankAccounts.$.verifiedBy": "", "bankAccounts.$.verifiedName": "" };
 
-  // Guard on the number we resolved, so an edit racing the click can't be verified.
+  // Guard on the details and the lookup we checked, so an edit (or a new
+  // lookup) racing the click can't be verified.
   const result = await Wallet.updateOne(
-    { _id: wallet._id, bankAccounts: { $elemMatch: { _id: account._id, accountNumber: account.accountNumber } } },
+    {
+      _id: wallet._id,
+      bankAccounts: {
+        $elemMatch: {
+          _id: account._id,
+          accountNumber: account.accountNumber,
+          bankCode: account.bankCode,
+          ...(verified ? { lastResolvedAt: account.lastResolvedAt, lastResolvedName: account.lastResolvedName } : {}),
+        },
+      },
+    },
     { $set: set, ...(Object.keys(unset).length ? { $unset: unset } : {}) },
   );
   if (!result.matchedCount) {
