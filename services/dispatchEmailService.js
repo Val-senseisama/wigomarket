@@ -1,6 +1,6 @@
 /**
  * @file dispatchEmailService.js
- * @description Email notifications for every stage of the dispatch flow.
+ * @description Email no tifications for every stage of the dispatch flow.
  *              All functions are fire-and-forget safe (errors are logged, not thrown).
  */
 
