@@ -32,7 +32,20 @@ const {
   verifyResetToken,
 } = require("../controllers/user");
 const { authMiddleware, isAdmin } = require("../middleware/authMiddleware");
+const rateLimit = require("express-rate-limit");
 const router = express.Router();
+
+// Email-change codes: a backstop on top of the per-code attempt cap and the
+// one-code-a-minute cooldown, keyed by account (the routes are authenticated;
+// req.ip is the host proxy's address, see supportRouter).
+const emailChangeLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 20,
+  keyGenerator: (req) => `user:${req.user._id}`,
+  message: { success: false, message: "Too many attempts. Please try again in an hour." },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
 /**
  * @swagger
  * /api/user/register:
@@ -793,11 +806,20 @@ router.post("/login", loginUser);
  * @swagger
  * /api/user/all-users:
  *   get:
- *     summary: Get all active users (excluding pending users)
- *     description: Get all active users (excluding pending users)
+ *     summary: Get all active users (excluding pending users) — admin only
+ *     description: |
+ *       Lists every non-pending account's name, phone number and roles, so it
+ *       requires an admin (it was previously unauthenticated). The admin
+ *       portal uses the paginated `GET /api/admin/users` instead.
+ *     security:
+ *       - bearerAuth: []
  *     tags:
  *       - Users
  *     responses:
+ *       401:
+ *         description: Not authenticated
+ *       403:
+ *         description: Not an admin
  *       200:
  *         description: Array of user objects with selected fields
  *         content:
@@ -824,7 +846,9 @@ router.post("/login", loginUser);
  *       400:
  *         description: Database operation fails
  */
-router.get("/all-users", getAllUsers);
+// Admin only: it lists every account's name, phone number and roles, and was
+// previously open to anyone.
+router.get("/all-users", authMiddleware, isAdmin, getAllUsers);
 /**
  * @swagger
  * /api/user/status-users:
@@ -1211,7 +1235,8 @@ router.get("/:id", authMiddleware, isAdmin, getAUser);
  *
  *       To resend the code, call `POST /api/user/resend-email-change-code`
  *       (sending the same new `email` here again also works). Either way the
- *       earlier code stops working.
+ *       earlier code stops working. At most one code per address per minute,
+ *       across both endpoints.
  *     tags:
  *       - Users
  *     security:
@@ -1282,6 +1307,12 @@ router.get("/:id", authMiddleware, isAdmin, getAUser);
  *                   type: string
  *                 emailChangePending:
  *                   type: boolean
+ *                 codeRetryAfter:
+ *                   type: integer
+ *                   description: >
+ *                     Present when no code was sent because one went to this
+ *                     address less than a minute ago; seconds until another can
+ *                     be requested. The earlier code still works.
  *                 message:
  *                   type: string
  *       400:
@@ -1332,13 +1363,18 @@ router.put("/edit-user", authMiddleware, updateAUser);
  *                     email:
  *                       type: string
  *       400:
- *         description: No change pending, wrong code, or code expired
+ *         description: >
+ *           No change pending, wrong code, or code expired. After 5 wrong codes
+ *           the code is destroyed ("Too many incorrect attempts") and a new one
+ *           must be requested.
+ *       429:
+ *         description: More than 20 verify/resend calls in an hour
  *       401:
  *         description: Unauthorized
  *       409:
  *         description: The new email was registered by someone else in the meantime; the pending change is cancelled
  */
-router.post("/verify-email-change", authMiddleware, verifyEmailChange);
+router.post("/verify-email-change", authMiddleware, emailChangeLimiter, verifyEmailChange);
 /**
  * @swagger
  * /api/user/resend-email-change-code:
@@ -1377,7 +1413,7 @@ router.post("/verify-email-change", authMiddleware, verifyEmailChange);
  *       401:
  *         description: Unauthorized
  *       429:
- *         description: A code was sent less than a minute ago
+ *         description: A code was sent less than a minute ago, or more than 20 verify/resend calls in an hour
  *         content:
  *           application/json:
  *             schema:
@@ -1392,7 +1428,7 @@ router.post("/verify-email-change", authMiddleware, verifyEmailChange);
  *                   type: integer
  *                   example: 42
  */
-router.post("/resend-email-change-code", authMiddleware, resendEmailChangeCode);
+router.post("/resend-email-change-code", authMiddleware, emailChangeLimiter, resendEmailChangeCode);
 /**
  * @swagger
  * /api/user/update-password:
@@ -1592,6 +1628,8 @@ router.delete("/me", authMiddleware, deleteMyAccount);
  *     responses:
  *       200:
  *         description: User deleted
+ *       400:
+ *         description: Malformed id, or an admin trying to delete their own account
  *         content:
  *           application/json:
  *             schema:

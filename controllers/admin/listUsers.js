@@ -1,4 +1,5 @@
 const asyncHandler = require("express-async-handler");
+const { containsFilter } = require("../../utils/searchRegex");
 const User = require("../../models/userModel");
 
 /**
@@ -22,8 +23,8 @@ const listUsers = asyncHandler(async (req, res) => {
   const filter = {};
   if (role) filter.role = role;
   if (status) filter.status = status;
-  if (search) {
-    const rx = { $regex: search, $options: "i" };
+  const rx = containsFilter(search);
+  if (rx) {
     filter.$or = [
       { email: rx },
       { fullName: rx },

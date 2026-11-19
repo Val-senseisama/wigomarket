@@ -7,6 +7,8 @@
  * listing endpoint returns this one shape.
  */
 
+const { fromSpecificationPairs, labelFor } = require("./productSpecs");
+
 // Stored visibility (productModel.status) vs. what the card pill shows.
 // "out_of_stock" is derived, never stored — see the model comment.
 const DISPLAY_STATUS = {
@@ -345,13 +347,16 @@ const BUYER_CARD_PROJECTION = {
  * @param {Object} [extra.reviews] - { average, count, breakdown } for the
  *   Rating & Reviews panel.
  * @param {boolean} [extra.forOwner=false] - Include seller-side prices.
+ * @param {string|null} [extra.specSchema=null] - The category's resolved spec
+ *   schema ("phone" | "computer"), used to label the stored spec pairs.
  * @returns {Object}
  */
 const serializeProductDetail = (
   product,
-  { lastOrderedAt = null, reviews = null, forOwner = false } = {},
+  { lastOrderedAt = null, reviews = null, forOwner = false, specSchema = null } = {},
 ) => {
   const card = serializeProductCard(product, { includeVariants: true, forOwner });
+  const specPairs = card.specifications || [];
   const variants = card.variants || [];
 
   // Stock arithmetic. `quantity` is what is left on the shelf, `sold` is what
@@ -362,6 +367,18 @@ const serializeProductDetail = (
 
   return {
     ...card,
+
+    // ── Specifications panel ────────────────────────────────────────────────
+    // `specifications` stays the stored [{ key, value }] array (same as the
+    // cards), each row labelled for display. `specificationValues` is the
+    // keyed object create/update accept, so an edit form can prefill from it.
+    specSchema: specSchema || null,
+    specifications: specPairs.map((s) => ({
+      key: s.key,
+      label: labelFor(specSchema, s.key),
+      value: s.value,
+    })),
+    specificationValues: fromSpecificationPairs(specPairs),
 
     // ── Product Overview panel ──────────────────────────────────────────────
     overview: {

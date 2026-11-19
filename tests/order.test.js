@@ -55,14 +55,14 @@ describe("Orders - GET /api/order/my-orders", () => {
 });
 
 describe("Orders - GET /api/order/:id", () => {
-  it("returns 500 for invalid order id", async () => {
+  it("returns 400 for invalid order id", async () => {
     const { token } = await createTestUser();
 
     const res = await request(app)
       .get("/api/order/invalid-id")
       .set("Authorization", `Bearer ${token}`);
 
-    expect(res.status).toBe(500);
+    expect(res.status).toBe(400);
   });
 });
 

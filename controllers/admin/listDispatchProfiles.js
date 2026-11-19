@@ -1,5 +1,7 @@
 const asyncHandler = require("express-async-handler");
 const DispatchProfile = require("../../models/dispatchProfileModel");
+const { containsFilter } = require("../../utils/searchRegex");
+const { matchingUserIds } = require("./userSearch");
 
 /**
  * @function listDispatchProfiles
@@ -8,6 +10,7 @@ const DispatchProfile = require("../../models/dispatchProfileModel");
  *
  * Query params (all optional):
  *   status — pending | approved | rejected | suspended
+ *   search — rider name, email or phone, or vehicle plate number
  *   page   — default 1
  *   limit  — default 20, max 100
  */
@@ -19,10 +22,17 @@ const listDispatchProfiles = asyncHandler(async (req, res) => {
 
   const filter = {};
   if (status) filter.status = status;
+  const userIds = await matchingUserIds(req.query.search);
+  if (userIds) {
+    filter.$or = [
+      { user: { $in: userIds } },
+      { "vehicleInfo.plateNumber": containsFilter(req.query.search) },
+    ];
+  }
 
   const [profiles, total] = await Promise.all([
     DispatchProfile.find(filter)
-      .populate("user", "fullName email mobile status")
+      .populate("user", "fullName firstname lastname email mobile status")
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(limit),

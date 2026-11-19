@@ -82,7 +82,18 @@ const ratingSchema = new mongoose.Schema({
     enum: ["active", "hidden", "reported"],
     default: "active",
     index: true
-  }
+  },
+  // Pushed by POST /api/rating/report. Must be declared: strict mode silently
+  // dropped the reporter and reason before.
+  reports: [{
+    reporter: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+    reason: { type: String, trim: true, maxlength: 500 },
+    reportedAt: { type: Date, default: Date.now }
+  }],
+  // Admin moderation (PUT /api/admin/reviews/rider/:id/status).
+  moderatedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+  moderatedAt: Date,
+  moderationNote: String
 }, {
   timestamps: true
 });
@@ -115,24 +126,22 @@ ratingSchema.post('save', async function() {
       }
     ]);
 
-    if (stats.length > 0) {
-      const stat = stats[0];
-      
-      // Update dispatch profile with new ratings
-      await mongoose.model('DispatchProfile').findOneAndUpdate(
-        { user: deliveryAgentId },
-        {
-          'rating.average': Math.round(stat.averageRating * 10) / 10,
-          'rating.totalReviews': stat.totalReviews,
-          'rating.breakdown': {
-            punctuality: Math.round(stat.punctuality * 10) / 10,
-            communication: Math.round(stat.communication * 10) / 10,
-            handling: Math.round(stat.handling * 10) / 10,
-            professionalism: Math.round(stat.professionalism * 10) / 10
-          }
+    const stat = stats[0] || null;
+
+    // Update dispatch profile with new ratings (zeros once none are visible)
+    await mongoose.model('DispatchProfile').findOneAndUpdate(
+      { user: deliveryAgentId },
+      {
+        'rating.average': stat ? Math.round(stat.averageRating * 10) / 10 : 0,
+        'rating.totalReviews': stat ? stat.totalReviews : 0,
+        'rating.breakdown': {
+          punctuality: stat ? Math.round(stat.punctuality * 10) / 10 : 0,
+          communication: stat ? Math.round(stat.communication * 10) / 10 : 0,
+          handling: stat ? Math.round(stat.handling * 10) / 10 : 0,
+          professionalism: stat ? Math.round(stat.professionalism * 10) / 10 : 0
         }
-      );
-    }
+      }
+    );
   } catch (error) {
     console.log('Error updating delivery agent rating:', error.message);
   }

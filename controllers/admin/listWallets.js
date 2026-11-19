@@ -1,5 +1,6 @@
 const asyncHandler = require("express-async-handler");
 const Wallet = require("../../models/walletModel");
+const { matchingUserIds } = require("./userSearch");
 
 /**
  * @function listWallets
@@ -8,6 +9,7 @@ const Wallet = require("../../models/walletModel");
  *
  * Query params (all optional):
  *   status — active | suspended | frozen | closed
+ *   search — owner name, email or phone
  *   page   — default 1
  *   limit  — default 20, max 100
  */
@@ -19,10 +21,12 @@ const listWallets = asyncHandler(async (req, res) => {
 
   const filter = {};
   if (status) filter.status = status;
+  const userIds = await matchingUserIds(req.query.search);
+  if (userIds) filter.user = { $in: userIds };
 
   const [wallets, total] = await Promise.all([
     Wallet.find(filter)
-      .populate("user", "fullName email role")
+      .populate("user", "fullName firstname lastname email mobile role")
       .sort({ balance: -1 })
       .skip(skip)
       .limit(limit),

@@ -1,8 +1,10 @@
 const User = require("../../models/userModel");
-const Token = require("../../models/tokensModel");
+const EmailChangeToken = require("../../models/emailChangeTokenModel");
 const asyncHandler = require("express-async-handler");
+const crypto = require("crypto");
 const Validate = require("../../Helpers/Validate");
 const audit = require("../../services/auditService");
+const { MAX_ATTEMPTS } = require("./emailChangeCode");
 
 /**
  * @function verifyEmailChange
@@ -22,11 +24,32 @@ const verifyEmailChange = asyncHandler(async (req, res) => {
     return res.status(400).json({ success: false, message: "No email change is pending" });
   }
 
-  const token = await Token.findOne({ email: user.pendingEmail });
+  // Spend an attempt before comparing. Doing it after would let a burst of
+  // parallel guesses all be compared before any of them hit the cap.
+  const token = await EmailChangeToken.findOneAndUpdate(
+    { user: user._id, email: user.pendingEmail, attempts: { $lt: MAX_ATTEMPTS } },
+    { $inc: { attempts: 1 } },
+    { new: true },
+  );
   if (!token) {
-    return res.status(400).json({ success: false, message: "Code expired. Request the change again." });
+    const exhausted = await EmailChangeToken.findOneAndDelete({ user: user._id, email: user.pendingEmail });
+    return res.status(400).json({
+      success: false,
+      message: exhausted
+        ? "Too many incorrect attempts. Request a new code."
+        : "Code expired. Request the change again.",
+    });
   }
-  if (token.code !== code.trim()) {
+  const given = Buffer.from(code.trim());
+  const expected = Buffer.from(token.code);
+  if (given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) {
+    if (token.attempts >= MAX_ATTEMPTS) {
+      await EmailChangeToken.deleteOne({ _id: token._id });
+      return res.status(400).json({
+        success: false,
+        message: "Too many incorrect attempts. Request a new code.",
+      });
+    }
     return res.status(400).json({ success: false, message: "Invalid code" });
   }
 
@@ -47,7 +70,7 @@ const verifyEmailChange = asyncHandler(async (req, res) => {
     throw error;
   }
 
-  await Token.deleteOne({ _id: token._id });
+  await EmailChangeToken.deleteOne({ _id: token._id });
 
   audit.log({
     action: "user.email_changed",

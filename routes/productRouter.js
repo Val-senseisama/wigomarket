@@ -222,6 +222,44 @@ const router = express.Router();
  *             all present; the blocks below group them the way the screen is laid
  *             out, so each panel maps to one key. `variants` is always included.
  *           properties:
+ *             specSchema:
+ *               type: string
+ *               nullable: true
+ *               enum: [phone, computer, null]
+ *               description: >
+ *                 The category's specification form (own or inherited from the
+ *                 parent category). null for categories with no spec step.
+ *             specifications:
+ *               type: array
+ *               description: >
+ *                 The Specifications panel, in form order. Empty when the seller
+ *                 entered none. For phone / computer products `key` is the field
+ *                 id from GET /api/product/spec-schemas and `label` its display
+ *                 name; for other categories `key` and `label` are the seller's
+ *                 own attribute name. (Listing cards carry the same array without
+ *                 `label`.)
+ *               items:
+ *                 type: object
+ *                 properties:
+ *                   key: { type: string, example: "ramSize" }
+ *                   label: { type: string, example: "RAM Size (Memory)" }
+ *                   value: { type: string, example: "8GB" }
+ *             specificationValues:
+ *               type: object
+ *               additionalProperties: { type: string }
+ *               description: >
+ *                 The same specifications as a keyed object — the exact shape
+ *                 POST /api/product/create-product and PUT /api/product/{id}
+ *                 accept, so an edit form can prefill from it. `{}` when none.
+ *               example:
+ *                 operatingSystem: "Android 13"
+ *                 ramSize: "8GB"
+ *                 romSize: "256GB"
+ *                 screenSize: "6.6"
+ *                 batteryCapacity: "5000 mAh"
+ *                 networkType: "4G LTE"
+ *                 warrantyType: "Seller Warranty"
+ *                 warrantyDuration: "1 Year"
  *             overview:
  *               type: object
  *               description: The Product Overview panel.
@@ -1146,6 +1184,48 @@ router.get("/spec-schemas", getSpecSchemas);
  *         description: Product not found in your store
  */
 router.put("/:id", authMiddleware, isSeller, updateProduct);
+// Must precede DELETE /:id, which would otherwise take "category" as a product id.
+/**
+ * @swagger
+ * /api/product/category:
+ *   delete:
+ *     summary: Delete a product category and its associated products
+ *     description: |
+ *       Delete an empty product category. Refused with 409 while any product
+ *       or subcategory still belongs to it (it used to delete those products).
+ *     tags:
+ *       - Products
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+*             required:
+*               - id
+*             properties:
+*               id:
+*                 type: string
+*                 description: Category ID
+*     responses:
+*       200:
+*         description: Deletion status message
+*         content:
+*           application/json:
+*             schema:
+*               type: object
+*               properties:
+*                 message:
+*                   type: string
+*       400:
+*         description: Category ID is invalid
+*       409:
+*         description: The category still has products or subcategories (counts in data)
+*/
+router.delete("/category", authMiddleware, isAdmin, deleteProductCategory); // Delete product category
+
 /**
  * @swagger
  * /api/product/{id}:
@@ -1627,42 +1707,6 @@ router.get("/get-products", optionalAuthMiddleware, getAllProducts);
  *         description: Retrieval fails
  */
 router.get("/products/category", getProductsByCategory); // Get products by category
-/**
- * @swagger
- * /api/product/category:
- *   delete:
- *     summary: Delete a product category and its associated products
- *     description: Delete a product category and its associated products
- *     tags:
- *       - Products
- *     security:
- *       - bearerAuth: []
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             type: object
-*             required:
-*               - id
-*             properties:
-*               id:
-*                 type: string
-*                 description: Category ID
-*     responses:
-*       200:
-*         description: Deletion status message
-*         content:
-*           application/json:
-*             schema:
-*               type: object
-*               properties:
-*                 message:
-*                   type: string
-*       400:
-*         description: Category ID is invalid
-*/
-router.delete("/category", authMiddleware, isAdmin, deleteProductCategory); // Delete product category
 /**
  * @swagger
  * /api/product/categories:
@@ -2303,103 +2347,161 @@ router.post("/:id/reviews", authMiddleware, createProductReview);
  *                   type: boolean
  *                   description: True when the caller owns this product — render the Edit / Delete / Hide controls.
  *                 data: { $ref: '#/components/schemas/ProductDetail' }
- *             example:
- *               success: true
- *               isOwner: true
- *               data:
- *                 id: "66f1a2b3c4d5e6f708192a3b"
- *                 title: "Men's Casual Short Sleeve Shirt"
- *                 sku: "SHRT-MNS-CAS-SS-NAVY-L"
- *                 description: "A lightweight, breathable casual shirt perfect for everyday wear. Made with 100% cotton and tailored for comfort."
- *                 price: 7500
- *                 listedPrice: 7650
- *                 currency: "NGN"
- *                 image: "https://res.cloudinary.com/wigo/image/upload/shirt-black.jpg"
- *                 images:
- *                   - "https://res.cloudinary.com/wigo/image/upload/shirt-black.jpg"
- *                   - "https://res.cloudinary.com/wigo/image/upload/shirt-white.jpg"
- *                   - "https://res.cloudinary.com/wigo/image/upload/shirt-navy.jpg"
- *                 video: "https://res.cloudinary.com/wigo/video/upload/shirt-demo.mp4"
- *                 stock: 8
- *                 sold: 12
- *                 views: 412
- *                 productType: "variable"
- *                 variantCount: 4
- *                 status: "active"
- *                 displayStatus: "active"
- *                 statusLabel: "Active"
- *                 availableFor: ["delivery", "pickup"]
- *                 availableForLabel: "Delivery & Pick-up"
- *                 rating: { average: 4.5, count: 10 }
- *                 overview:
- *                   name: "Men's Casual Short Sleeve Shirt"
- *                   categoryPath: "Fashion > Men's Clothing"
- *                   category:
- *                     id: "66f1a2b3c4d5e6f708192a11"
- *                     name: "Men's Clothing"
- *                     parent: "66f1a2b3c4d5e6f708192a10"
- *                     parentCategory: { id: "66f1a2b3c4d5e6f708192a10", name: "Fashion" }
- *                     path: "Fashion > Men's Clothing"
- *                   sku: "SHRT-MNS-CAS-SS-NAVY-L"
- *                   dateAdded: "2026-06-03T09:12:44.000Z"
- *                   variantCount: 4
- *                   availableFor: ["delivery", "pickup"]
- *                   availableForLabel: "Delivery & Pick-up"
- *                   status: "active"
- *                   displayStatus: "active"
- *                   statusLabel: "Active"
- *                   productType: "variable"
- *                   brand: "Wigo Basics"
- *                 media:
- *                   image: "https://res.cloudinary.com/wigo/image/upload/shirt-black.jpg"
- *                   imageCount: 3
- *                   hasVideo: true
- *                 inventory:
- *                   price: 7500
- *                   listedPrice: 7650
- *                   currency: "NGN"
- *                   priceRange: { from: 7650, to: 8160 }
- *                   totalStock: 20
- *                   availableStock: 8
- *                   totalSold: 12
- *                   lastOrderedAt: "2026-06-04T18:22:10.000Z"
- *                   variants:
- *                     - id: "66f1a2b3c4d5e6f708192b01"
- *                       sku: "Shirt-BL-M-01"
+ *             examples:
+ *               fashion:
+ *                 summary: Variable product with no specification step (seller view)
+ *                 value:
+ *                   success: true
+ *                   isOwner: true
+ *                   data:
+ *                     id: "66f1a2b3c4d5e6f708192a3b"
+ *                     title: "Men's Casual Short Sleeve Shirt"
+ *                     sku: "SHRT-MNS-CAS-SS-NAVY-L"
+ *                     description: "A lightweight, breathable casual shirt perfect for everyday wear. Made with 100% cotton and tailored for comfort."
+ *                     price: 7500
+ *                     listedPrice: 7650
+ *                     currency: "NGN"
+ *                     image: "https://res.cloudinary.com/wigo/image/upload/shirt-black.jpg"
+ *                     images:
+ *                       - "https://res.cloudinary.com/wigo/image/upload/shirt-black.jpg"
+ *                       - "https://res.cloudinary.com/wigo/image/upload/shirt-white.jpg"
+ *                       - "https://res.cloudinary.com/wigo/image/upload/shirt-navy.jpg"
+ *                     video: "https://res.cloudinary.com/wigo/video/upload/shirt-demo.mp4"
+ *                     stock: 8
+ *                     sold: 12
+ *                     views: 412
+ *                     productType: "variable"
+ *                     variantCount: 4
+ *                     status: "active"
+ *                     displayStatus: "active"
+ *                     statusLabel: "Active"
+ *                     availableFor: ["delivery", "pickup"]
+ *                     availableForLabel: "Delivery & Pick-up"
+ *                     rating: { average: 4.5, count: 10 }
+ *                     specSchema: null
+ *                     specifications: []
+ *                     specificationValues: {}
+ *                     overview:
+ *                       name: "Men's Casual Short Sleeve Shirt"
+ *                       categoryPath: "Fashion > Men's Clothing"
+ *                       category:
+ *                         id: "66f1a2b3c4d5e6f708192a11"
+ *                         name: "Men's Clothing"
+ *                         parent: "66f1a2b3c4d5e6f708192a10"
+ *                         parentCategory: { id: "66f1a2b3c4d5e6f708192a10", name: "Fashion" }
+ *                         path: "Fashion > Men's Clothing"
+ *                       sku: "SHRT-MNS-CAS-SS-NAVY-L"
+ *                       dateAdded: "2026-06-03T09:12:44.000Z"
+ *                       variantCount: 4
+ *                       availableFor: ["delivery", "pickup"]
+ *                       availableForLabel: "Delivery & Pick-up"
+ *                       status: "active"
+ *                       displayStatus: "active"
+ *                       statusLabel: "Active"
+ *                       productType: "variable"
+ *                       brand: "Wigo Basics"
+ *                     media:
+ *                       image: "https://res.cloudinary.com/wigo/image/upload/shirt-black.jpg"
+ *                       imageCount: 3
+ *                       hasVideo: true
+ *                     inventory:
  *                       price: 7500
  *                       listedPrice: 7650
- *                       stock: 2
- *                       sold: 10
- *                       inStock: true
- *                       options:
- *                         - { name: "Color", value: "Black" }
- *                         - { name: "Size",  value: "M" }
- *                     - id: "66f1a2b3c4d5e6f708192b02"
- *                       sku: "Shirt-BL-L-01"
- *                       price: 8000
- *                       listedPrice: 8160
- *                       stock: 6
- *                       sold: 2
- *                       inStock: true
- *                       options:
- *                         - { name: "Color", value: "Black" }
- *                         - { name: "Size",  value: "L" }
- *                 reviews:
- *                   average: 4.5
- *                   count: 10
- *                   breakdown: { "1": 0, "2": 1, "3": 1, "4": 2, "5": 6 }
- *                 store:
- *                   id: "66c1a2b3c4d5e6f708192a01"
- *                   name: "Alex Clothing & Packages"
- *                   image: null
- *                   address: "12 Allen Ave, Ikeja"
- *                   mobile: "2348012345678"
- *                   rating: { average: 4.3, count: 1247 }
- *                 viewer:
- *                   isSignedIn: true
- *                   isInWishlist: false
- *                   canReview: false
- *                   myReview: null
+ *                       currency: "NGN"
+ *                       priceRange: { from: 7650, to: 8160 }
+ *                       totalStock: 20
+ *                       availableStock: 8
+ *                       totalSold: 12
+ *                       lastOrderedAt: "2026-06-04T18:22:10.000Z"
+ *                       variants:
+ *                         - id: "66f1a2b3c4d5e6f708192b01"
+ *                           sku: "Shirt-BL-M-01"
+ *                           price: 7500
+ *                           listedPrice: 7650
+ *                           stock: 2
+ *                           sold: 10
+ *                           inStock: true
+ *                           options:
+ *                             - { name: "Color", value: "Black" }
+ *                             - { name: "Size",  value: "M" }
+ *                         - id: "66f1a2b3c4d5e6f708192b02"
+ *                           sku: "Shirt-BL-L-01"
+ *                           price: 8000
+ *                           listedPrice: 8160
+ *                           stock: 6
+ *                           sold: 2
+ *                           inStock: true
+ *                           options:
+ *                             - { name: "Color", value: "Black" }
+ *                             - { name: "Size",  value: "L" }
+ *                     reviews:
+ *                       average: 4.5
+ *                       count: 10
+ *                       breakdown: { "1": 0, "2": 1, "3": 1, "4": 2, "5": 6 }
+ *                     store:
+ *                       id: "66c1a2b3c4d5e6f708192a01"
+ *                       name: "Alex Clothing & Packages"
+ *                       image: null
+ *                       address: "12 Allen Ave, Ikeja"
+ *                       mobile: "2348012345678"
+ *                       rating: { average: 4.3, count: 1247 }
+ *                     viewer:
+ *                       isSignedIn: true
+ *                       isInWishlist: false
+ *                       canReview: false
+ *                       myReview: null
+ *               phone:
+ *                 summary: Phone with specifications (buyer view)
+ *                 value:
+ *                   success: true
+ *                   isOwner: false
+ *                   data:
+ *                     id: "66f1a2b3c4d5e6f708192c01"
+ *                     title: "Tecno Camon 20 Pro"
+ *                     sku: "TEC-CAM20P-8-256"
+ *                     description: "6.6 inch AMOLED, 8GB RAM, 256GB storage, 5000 mAh battery."
+ *                     listedPrice: 255000
+ *                     listedCompareAtPrice: null
+ *                     discountPercent: null
+ *                     currency: "NGN"
+ *                     image: "https://res.cloudinary.com/wigo/image/upload/camon20.jpg"
+ *                     stock: 5
+ *                     sold: 3
+ *                     productType: "single"
+ *                     variantCount: 0
+ *                     displayStatus: "active"
+ *                     statusLabel: "Active"
+ *                     category:
+ *                       id: "66f1a2b3c4d5e6f708192a21"
+ *                       name: "Mobile Phones"
+ *                       parent: "66f1a2b3c4d5e6f708192a20"
+ *                       parentCategory: { id: "66f1a2b3c4d5e6f708192a20", name: "Phones & Tablets" }
+ *                       path: "Phones & Tablets > Mobile Phones"
+ *                     specSchema: "phone"
+ *                     specifications:
+ *                       - { key: "operatingSystem", label: "Operating System", value: "Android 13" }
+ *                       - { key: "ramSize", label: "RAM Size (Memory)", value: "8GB" }
+ *                       - { key: "romSize", label: "ROM (Internal Storage)", value: "256GB" }
+ *                       - { key: "screenSize", label: "Screen Size (inches)", value: "6.6" }
+ *                       - { key: "batteryCapacity", label: "Battery Capacity", value: "5000 mAh" }
+ *                       - { key: "networkType", label: "Network Type", value: "4G LTE" }
+ *                       - { key: "warrantyType", label: "Warranty Type", value: "Seller Warranty" }
+ *                       - { key: "warrantyDuration", label: "Warranty Duration", value: "1 Year" }
+ *                     specificationValues:
+ *                       operatingSystem: "Android 13"
+ *                       ramSize: "8GB"
+ *                       romSize: "256GB"
+ *                       screenSize: "6.6"
+ *                       batteryCapacity: "5000 mAh"
+ *                       networkType: "4G LTE"
+ *                       warrantyType: "Seller Warranty"
+ *                       warrantyDuration: "1 Year"
+ *                     isInWishlist: true
+ *                     viewer:
+ *                       isSignedIn: true
+ *                       isInWishlist: true
+ *                       canReview: false
+ *                       myReview: null
  *       404:
  *         description: Product not found, or hidden and you do not own it
  *         content:

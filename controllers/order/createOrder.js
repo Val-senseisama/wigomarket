@@ -158,6 +158,18 @@ const createOrder = asyncHandler(async (req, res) => {
         }
       }
 
+      // Hidden products (by the seller, or taken down by an admin) are off
+      // every listing and must not be orderable from a stale cart either.
+      const unavailable = cartForPricing.products.filter(
+        (item) => !item.product || item.product.status === "hidden",
+      );
+      if (unavailable.length) {
+        const names = unavailable.map((item) => item.product?.title || "An item").join(", ");
+        throw new Error(
+          `${names} ${unavailable.length === 1 ? "is" : "are"} no longer available. Remove ${unavailable.length === 1 ? "it" : "them"} from your cart to continue.`,
+        );
+      }
+
       // Holds a resolved Place Details lookup so it is only paid for once,
       // shared between the fee calculation and the GeoJSON build further down.
       let placeDetails = null;

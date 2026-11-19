@@ -14,6 +14,7 @@ const {
 } = require("../utils/orderStatus");
 const { serializeOrderSummary, serializeOrderDetail } = require("../utils/orderSerializer");
 const { parseDateRange } = require("../utils/dateRange");
+const { containsFilter } = require("../utils/searchRegex");
 
 /** A client-supplied query value the list cannot honour — surfaced as a 400. */
 class OrderQueryError extends Error {
@@ -74,8 +75,8 @@ const dateFilter = (dateFrom, dateTo) => {
 
 // Search by order number OR customer name (resolved via the User collection).
 const searchFilter = async (search) => {
-  if (!search) return {};
-  const rx = { $regex: search.trim().replace(/^#/, ""), $options: "i" };
+  const rx = containsFilter(typeof search === "string" ? search.trim().replace(/^#/, "") : null);
+  if (!rx) return {};
 
   const users = await User.find(
     { $or: [{ fullName: rx }, { firstname: rx }, { lastname: rx }] },

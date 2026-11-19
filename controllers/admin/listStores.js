@@ -1,4 +1,5 @@
 const asyncHandler = require("express-async-handler");
+const { containsFilter } = require("../../utils/searchRegex");
 const Store = require("../../models/storeModel");
 
 /**
@@ -20,7 +21,8 @@ const listStores = asyncHandler(async (req, res) => {
 
   const filter = {};
   if (status) filter.status = status;
-  if (search) filter.name = { $regex: search, $options: "i" };
+  const rx = containsFilter(search);
+  if (rx) filter.name = rx;
 
   const [stores, total] = await Promise.all([
     Store.find(filter)

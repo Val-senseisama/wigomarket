@@ -1,10 +1,6 @@
 const User = require("../../models/userModel");
-const Token = require("../../models/tokensModel");
 const asyncHandler = require("express-async-handler");
 const { issueEmailChangeCode } = require("./emailChangeCode");
-
-// Minimum gap between two codes for the same pending change.
-const RESEND_COOLDOWN_MS = 60 * 1000;
 
 /**
  * @function resendEmailChangeCode
@@ -14,24 +10,20 @@ const RESEND_COOLDOWN_MS = 60 * 1000;
  * @returns {Object} - { success, message, data: { pendingEmail } }
  */
 const resendEmailChangeCode = asyncHandler(async (req, res) => {
-  const user = await User.findById(req.user._id, "firstname fullName pendingEmail");
+  const user = await User.findById(req.user._id, "_id firstname fullName pendingEmail");
   if (!user?.pendingEmail) {
     return res.status(400).json({ success: false, message: "No email change is pending" });
   }
 
-  const existing = await Token.findOne({ email: user.pendingEmail }, "createdAt");
-  const elapsed = existing ? Date.now() - existing.createdAt.getTime() : Infinity;
-  if (elapsed < RESEND_COOLDOWN_MS) {
-    const retryAfter = Math.ceil((RESEND_COOLDOWN_MS - elapsed) / 1000);
-    res.set("Retry-After", String(retryAfter));
+  const result = await issueEmailChangeCode(user, user.pendingEmail);
+  if (!result.sent) {
+    res.set("Retry-After", String(result.retryAfter));
     return res.status(429).json({
       success: false,
-      message: `Please wait ${retryAfter}s before requesting another code`,
-      retryAfter,
+      message: `Please wait ${result.retryAfter}s before requesting another code`,
+      retryAfter: result.retryAfter,
     });
   }
-
-  await issueEmailChangeCode(user, user.pendingEmail);
 
   res.json({
     success: true,

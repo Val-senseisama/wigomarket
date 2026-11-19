@@ -57,6 +57,10 @@ const productReviewSchema = new mongoose.Schema(
       default: "active",
       index: true,
     },
+    // Admin moderation (PUT /api/admin/reviews/product/:id/status).
+    moderatedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+    moderatedAt: Date,
+    moderationNote: String,
   },
   { timestamps: true },
 );

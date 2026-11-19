@@ -251,6 +251,13 @@ const transactionSchema = new mongoose.Schema(
       },
       notes: String,
       tags: [String],
+      // Links a compensating transaction (refund of a payment or of a
+      // rejected withdrawal, or a reversal) to the one it offsets. Must be
+      // declared: undeclared keys under a nested path are silently dropped
+      // by strict mode, which used to lose this link on every write.
+      originalTransactionId: { type: String, index: true, sparse: true },
+      reversalReason: String,
+      reversedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
     },
   },
   {
@@ -389,13 +396,8 @@ transactionSchema.methods.reverse = async function (
     }
   }
 
-  // 4. Audit the reversal action
-  require("../services/auditService").error({
-    action: "transaction.reversed",
-    resource: { type: "transaction", id: this.transactionId },
-    metadata: { reason, reversedBy, reversalId: reversal.transactionId },
-  });
-
+  // Auditing is the caller's job, inside the same session
+  // (services/transactionReversalService).
   return reversal;
 };
 

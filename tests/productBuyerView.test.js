@@ -12,6 +12,7 @@ const Store = require("../models/storeModel");
 const Order = require("../models/orderModel");
 const Wishlist = require("../models/wishlistModel");
 const ProductReview = require("../models/productReviewModel");
+const Category = require("../models/categoryModel");
 const { createTestUser, createTestSeller, createTestProduct } = require("./helpers");
 
 let seq = 0;
@@ -83,6 +84,51 @@ describe("GET /api/product/:id buyer view", () => {
     const res = await request(app).get(`/api/product/${p._id}`).set("Authorization", `Bearer ${token}`);
     expect(res.body.isOwner).toBe(true);
     expect(res.body.data.viewer.canReview).toBe(false);
+  });
+});
+
+describe("GET /api/product/:id specifications", () => {
+  it("returns labelled pairs and the keyed object for a phone (schema inherited from parent)", async () => {
+    const { store } = await shop();
+    const parent = await Category.create({ name: `Phones ${Date.now()}`, specSchema: "phone" });
+    const child = await Category.create({ name: `Mobile ${Date.now()}`, parent: parent._id });
+    const p = await product(store._id, {
+      category: child._id,
+      specifications: [
+        { key: "operatingSystem", value: "Android 13" },
+        { key: "ramSize", value: "8GB" },
+        { key: "warrantyDuration", value: "1 Year" },
+      ],
+    });
+
+    const res = await request(app).get(`/api/product/${p._id}`);
+    expect(res.status).toBe(200);
+    expect(res.body.data.specSchema).toBe("phone");
+    expect(res.body.data.specifications).toEqual([
+      { key: "operatingSystem", label: "Operating System", value: "Android 13" },
+      { key: "ramSize", label: "RAM Size (Memory)", value: "8GB" },
+      { key: "warrantyDuration", label: "Warranty Duration", value: "1 Year" },
+    ]);
+    expect(res.body.data.specificationValues).toEqual({
+      operatingSystem: "Android 13",
+      ramSize: "8GB",
+      warrantyDuration: "1 Year",
+    });
+  });
+
+  it("free-form specs keep the seller's key as the label; none gives empty shapes", async () => {
+    const { store } = await shop();
+    const withSpecs = await product(store._id, { specifications: [{ key: "Material", value: "Leather" }] });
+    const bare = await product(store._id);
+
+    let res = await request(app).get(`/api/product/${withSpecs._id}`);
+    expect(res.body.data.specSchema).toBeNull();
+    expect(res.body.data.specifications).toEqual([{ key: "Material", label: "Material", value: "Leather" }]);
+    expect(res.body.data.specificationValues).toEqual({ Material: "Leather" });
+
+    res = await request(app).get(`/api/product/${bare._id}`);
+    expect(res.body.data.specifications).toEqual([]);
+    expect(res.body.data.specificationValues).toEqual({});
   });
 });
 

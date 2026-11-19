@@ -22,6 +22,9 @@ const { findBlockers, anonymiseAccount } = require("../../services/accountDeleti
 const deleteAUser = asyncHandler(async (req, res) => {
   const { id } = req.params;
   validateMongodbId(id);
+  if (String(id) === String(req.user._id)) {
+    return res.status(400).json({ success: false, message: "You can't delete your own account from here" });
+  }
 
   const user = await User.findById(id);
   if (!user || user.status === "deleted") {
