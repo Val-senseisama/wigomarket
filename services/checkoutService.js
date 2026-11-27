@@ -339,6 +339,13 @@ const getCheckout = async (userId) => {
   };
 };
 
+/** Which lines, which versions, how many — to tell whether the selection changed. */
+const lineSignature = (entries) =>
+  entries
+    .map((e) => `${e.line._id}:${e.line.count}:${e.resolved.variant?._id ?? ""}`)
+    .sort()
+    .join(",");
+
 /** Lines must be selected, buyable, and every shop must offer the method. */
 const assertOrderable = (entries, deliveryMethod) => {
   if (!entries.length) {
@@ -437,8 +444,21 @@ const placeOrder = async ({ user, input, storedPaymentMethod, startPayment, clie
       const entries = await selectedEntries(userId, session);
       assertOrderable(entries, input.deliveryMethod);
 
+      // The fee and the cash check above were worked out for `preview`; order
+      // exactly those lines or nothing, so a cart edited in another tab
+      // meanwhile cannot ride on a fee or limit computed for different lines.
+      if (lineSignature(entries) !== lineSignature(preview)) {
+        throw new CheckoutError(400, "Your cart changed while placing the order. Review it and try again.", "cart_changed");
+      }
+
       const itemsTotal = summarize(entries).itemsTotal;
       totalAmount = money.add(itemsTotal, deliveryFee);
+
+      // Cash limit against the real total, delivery fee included.
+      if (storedPaymentMethod === "cash") {
+        const cash = paymentOptions(totalAmount).find((o) => o.method === PAY.CASH);
+        if (!cash.available) throw new CheckoutError(400, cash.reason, "cash_unavailable");
+      }
       const orderNumber = await generateOrderNumber(session);
 
       const order = new Order({

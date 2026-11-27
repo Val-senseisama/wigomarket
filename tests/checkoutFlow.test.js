@@ -26,6 +26,8 @@ const monnify = require("../services/payments/monnifyProvider");
 const { notifyAdmins } = require("../services/alertService");
 const { transitionOrder } = require("../services/orderTransitionService");
 const { getRefundableItems } = require("../services/orderRefundService");
+const deliveryFeeService = require("../services/deliveryFeeService");
+const appConfig = require("../config/appConfig");
 const { createTestUser, createTestSeller, createTestProduct, getOrCreateCategory } = require("./helpers");
 
 let seq = 0;
@@ -284,6 +286,40 @@ describe("checkout", () => {
     expect(oos.status).toBe(400);
     expect(oos.body.code).toBe("out_of_stock");
     expect(oos.body.message).toMatch(/M \| Brown/);
+  });
+});
+
+describe("checkout races and limits", () => {
+  const riderBody = { ...FORM, deliveryMethod: "delivery_agent", location: { lat: 6.33, lng: 5.62 } };
+
+  it("refuses when the selection changes between pricing and ordering", async () => {
+    const { api, mug, buyer } = await readyCart();
+    const fee = jest.spyOn(deliveryFeeService, "calculateDeliveryFee").mockImplementation(async () => {
+      // Another tab ticks the mug while the fee is being priced.
+      await Cart.updateOne({ owner: buyer.user._id, "products.product": mug._id }, { $set: { "products.$.selected": true } });
+      return { fee: 1000, distance: 3, estimatedTime: 10 };
+    });
+    const res = await api.post("/api/checkout/place-order").send({ ...riderBody, paymentMethod: "cash" });
+    fee.mockRestore();
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe("cart_changed");
+    expect(await Order.countDocuments({ orderedBy: buyer.user._id })).toBe(0);
+  });
+
+  it("applies the cash limit to the total including the delivery fee", async () => {
+    const { api, buyer } = await readyCart();
+    const fee = jest.spyOn(deliveryFeeService, "calculateDeliveryFee").mockResolvedValue({ fee: 1000, distance: 3, estimatedTime: 10 });
+    const before = appConfig.checkout.cashOnDelivery.maxAmount;
+    appConfig.checkout.cashOnDelivery.maxAmount = 740500; // items 740,000 + fee 1,000 is over
+    try {
+      const res = await api.post("/api/checkout/place-order").send({ ...riderBody, paymentMethod: "cash" });
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe("cash_unavailable");
+      expect(await Order.countDocuments({ orderedBy: buyer.user._id })).toBe(0);
+    } finally {
+      appConfig.checkout.cashOnDelivery.maxAmount = before;
+      fee.mockRestore();
+    }
   });
 });
 
