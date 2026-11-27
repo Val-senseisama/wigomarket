@@ -105,6 +105,24 @@ var userSchema = new mongoose.Schema(
     state: {
       type: String,
     },
+    // "Save this information for next time" on the checkout screens. Prefills
+    // GET /api/checkout; written only by PUT /api/checkout/profile.
+    checkoutProfile: {
+      firstName: { type: String, trim: true },
+      lastName: { type: String, trim: true },
+      phone: { type: String, trim: true },
+      additionalPhone: { type: String, trim: true },
+      address: { type: String, trim: true },
+      state: { type: String, trim: true },
+      city: { type: String, trim: true },
+      location: {
+        lat: Number,
+        lng: Number,
+      },
+      deliveryMethod: { type: String, enum: ["self_delivery", "delivery_agent"] },
+      paymentMethod: { type: String, enum: ["online", "cash"] },
+      updatedAt: Date,
+    },
     image: {
       type: String,
     },

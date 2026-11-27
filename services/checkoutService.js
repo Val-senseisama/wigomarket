@@ -1,0 +1,617 @@
+/**
+ * Checkout: from the cart's selected lines ("Add Order") to a placed order.
+ *
+ *   GET  /api/checkout              prefill + options for the three screens
+ *   POST /api/checkout/quote        delivery fee and totals for a method/address
+ *   POST /api/checkout/place-order  place the order, and start online payment
+ *   PUT  /api/checkout/profile      "Save this information for next time"
+ *
+ * Delivery: "delivery_agent" (WiGo Rider) delivers to the address from the
+ * Customer Information step; "self_delivery" means the buyer collects from the
+ * seller's shop, whose address is returned as the pick-up point. There are no
+ * pick-up stations.
+ *
+ * Payment: "online" (hosted checkout with the active provider, see
+ * services/payments) or "cash" (cash on delivery / at pick-up, subject to
+ * appConfig.checkout.cashOnDelivery).
+ *
+ * placeOrder is the only code that turns a cart into an order. The legacy
+ * POST /api/order/create calls it too.
+ */
+const mongoose = require("mongoose");
+const uniqid = require("uniqid");
+const Order = require("../models/orderModel");
+const Cart = require("../models/cartModel");
+const Product = require("../models/productModel");
+const User = require("../models/userModel");
+const money = require("../utils/money");
+const appConfig = require("../config/appConfig");
+const deliveryFeeService = require("./deliveryFeeService");
+const mapboxService = require("./mapboxService");
+const audit = require("./auditService");
+const payments = require("./payments");
+const { resolveCart, summarize, ISSUE_MESSAGES } = require("./cartService");
+const { startOrderPayment, PaymentStartError } = require("./orderPaymentInit");
+const { publishStoreOrderEvent, EVENT: ORDER_EVENT } = require("./storeOrderEvents");
+const { generateOrderNumber } = require("../utils/generateOrderNumber");
+const { isStorePublic } = require("../utils/storeVisibility");
+const { FULFILMENT_OPTIONS, FULFILMENT_FOR_DELIVERY_METHOD } = require("../utils/storeSettings");
+const { variantLabel } = require("../utils/productVariants");
+const { estimateWindow } = require("../utils/deliveryEstimate");
+const { PaymentStatus, OrderStatus, DeliveryStatus, DeliveryMethod } = require("../utils/constants");
+
+class CheckoutError extends Error {
+  constructor(status, message, code) {
+    super(message);
+    this.status = status;
+    if (code) this.code = code;
+  }
+}
+
+const PAY = { ONLINE: "online", CASH: "cash" };
+
+const DELIVERY_LABELS = {
+  [DeliveryMethod.DELIVERY_AGENT]: "WiGo Rider",
+  [DeliveryMethod.SELF_DELIVERY]: "Self Delivery (Pick up products yourself)",
+};
+
+// ── Input ────────────────────────────────────────────────────────────────────
+
+const str = (v, max) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null);
+const PHONE = /^\+?[0-9][0-9\s-]{6,19}$/;
+
+/**
+ * Validate the checkout form. Returns { value, errors }. With `partial`, every
+ * field is optional (saving the profile mid-way).
+ */
+const parseCheckoutInput = (body = {}, { partial = false } = {}) => {
+  const errors = [];
+  const c = body.customer || {};
+  const value = {
+    firstName: str(c.firstName ?? body.firstName, 50),
+    lastName: str(c.lastName ?? body.lastName, 50),
+    phone: str(c.phone ?? body.phone, 20),
+    additionalPhone: str(c.additionalPhone ?? body.additionalPhone, 20),
+    address: str(body.address ?? body.deliveryAddress, 300),
+    state: str(body.state, 60),
+    city: str(body.city, 60),
+    location: null,
+    deliveryMethod: body.deliveryMethod ?? null,
+    paymentMethod: body.paymentMethod ?? null,
+    deliveryNotes: str(body.deliveryNotes, 500),
+  };
+
+  const loc = body.location ?? body.deliveryLocation;
+  if (loc && typeof loc === "object") {
+    const lat = Number(loc.lat);
+    const lng = Number(loc.lng);
+    if (Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) {
+      value.location = { lat, lng };
+    } else if (typeof loc.placeId === "string" && loc.placeId.trim()) {
+      value.location = { placeId: loc.placeId.trim().slice(0, 200) };
+    } else {
+      errors.push("location must be { lat, lng } or { placeId }");
+    }
+  }
+
+  const required = partial ? [] : ["firstName", "lastName", "phone", "address", "state", "city"];
+  for (const f of required) if (!value[f]) errors.push(`${f} is required`);
+  for (const f of ["phone", "additionalPhone"]) {
+    if (value[f] && !PHONE.test(value[f])) errors.push(`${f} is not a valid phone number`);
+  }
+  if ((value.deliveryMethod !== null || !partial) && !Object.values(DeliveryMethod).includes(value.deliveryMethod)) {
+    errors.push(`deliveryMethod must be one of: ${Object.values(DeliveryMethod).join(", ")}`);
+  }
+  if ((value.paymentMethod !== null || !partial) && !Object.values(PAY).includes(value.paymentMethod)) {
+    errors.push(`paymentMethod must be one of: ${Object.values(PAY).join(", ")}`);
+  }
+  return { value, errors };
+};
+
+const fullAddress = (v) => [v.address, v.city, v.state].filter(Boolean).join(", ");
+
+// ── Lines and options ────────────────────────────────────────────────────────
+
+/** The selected cart lines, resolved. */
+const selectedEntries = async (userId, session) =>
+  (await resolveCart(userId, { session })).filter((e) => e.line.selected);
+
+const storesOf = (entries) => {
+  const byId = new Map();
+  for (const { product } of entries) {
+    if (product.store?._id) byId.set(String(product.store._id), product.store);
+  }
+  return [...byId.values()];
+};
+
+const offers = (store, method) =>
+  (store.fulfilmentOptions?.length ? store.fulfilmentOptions : FULFILMENT_OPTIONS).includes(
+    FULFILMENT_FOR_DELIVERY_METHOD[method],
+  );
+
+/** The two delivery choices, with whether every shop in the order allows it. */
+const deliveryOptions = (entries) => {
+  const stores = storesOf(entries);
+  return Object.values(DeliveryMethod).map((method) => {
+    const refusing = stores.filter((s) => !offers(s, method));
+    return {
+      method,
+      label: DELIVERY_LABELS[method],
+      available: refusing.length === 0,
+      reason: refusing.length
+        ? `${refusing.map((s) => s.name).join(", ")} ${refusing.length === 1 ? "does" : "do"} not offer ${
+            FULFILMENT_FOR_DELIVERY_METHOD[method]
+          }`
+        : null,
+      // Rider: priced per address (POST /api/checkout/quote). Pick-up: free.
+      fee: method === DeliveryMethod.SELF_DELIVERY ? 0 : null,
+      estimate: estimateWindow(method),
+      ...(method === DeliveryMethod.SELF_DELIVERY && {
+        pickupPoints: stores.map((s) => ({
+          storeId: s._id,
+          name: s.name,
+          address: s.address || null,
+          mobile: s.mobile || null,
+          location:
+            s.location?.coordinates?.length === 2
+              ? { lat: s.location.coordinates[1], lng: s.location.coordinates[0] }
+              : null,
+        })),
+      }),
+    };
+  });
+};
+
+/** Online always; cash subject to config and the order total. */
+const paymentOptions = (total) => {
+  const cod = appConfig.checkout.cashOnDelivery;
+  let reason = null;
+  if (!cod.enabled) reason = "Cash on delivery is not available right now";
+  else if (cod.maxAmount > 0 && total !== null && money.gt(total, cod.maxAmount)) {
+    reason = `Orders above ₦${cod.maxAmount.toLocaleString("en-NG")} must be paid online`;
+  }
+  return [
+    { method: PAY.ONLINE, label: "Pay online", provider: payments.activeProviderName(), available: true, reason: null },
+    { method: PAY.CASH, label: "Cash on Delivery", available: reason === null, reason },
+  ];
+};
+
+const itemRows = (entries) =>
+  entries.map(({ line, product, resolved }) => ({
+    lineId: line._id,
+    productId: product._id,
+    title: product.title,
+    image: resolved.variant?.image || (typeof product.images?.[0] === "string" ? product.images[0] : product.images?.[0]?.url) || null,
+    variant: variantLabel(resolved.variant?.options || line.options),
+    count: line.count,
+    unitPrice: resolved.unitPrice,
+    lineTotal: money.multiply(resolved.unitPrice, line.count),
+    available: resolved.issue === null,
+    issueMessage: resolved.issue ? ISSUE_MESSAGES[resolved.issue] : null,
+    store: { id: product.store?._id ?? null, name: product.store?.name ?? null },
+  }));
+
+const summaryOf = (entries, deliveryFee) => {
+  const t = summarize(entries.filter((e) => !e.resolved.issue));
+  return {
+    lineCount: t.lineCount,
+    itemCount: t.itemCount,
+    subtotal: t.subtotal,
+    discount: t.discount,
+    deliveryFee,
+    total: deliveryFee === null ? t.itemsTotal : money.add(t.itemsTotal, deliveryFee),
+    currency: "NGN",
+  };
+};
+
+// ── Saved profile ────────────────────────────────────────────────────────────
+
+const profileOf = (user) => {
+  const p = user.checkoutProfile || {};
+  const [first, ...rest] = String(user.fullName || "").trim().split(/\s+/);
+  return {
+    saved: Boolean(p.updatedAt),
+    firstName: p.firstName || user.firstname || first || null,
+    lastName: p.lastName || user.lastname || rest.join(" ") || null,
+    phone: p.phone || user.mobile || null,
+    additionalPhone: p.additionalPhone || null,
+    address: p.address || null,
+    state: p.state || user.state || null,
+    city: p.city || user.city || null,
+    location: p.location?.lat != null ? { lat: p.location.lat, lng: p.location.lng } : null,
+    deliveryMethod: p.deliveryMethod || null,
+    paymentMethod: p.paymentMethod || null,
+  };
+};
+
+/** Merge the given fields into the saved profile. Returns the profile view. */
+const saveProfile = async (userId, body) => {
+  const { value, errors } = parseCheckoutInput(body, { partial: true });
+  if (errors.length) throw new CheckoutError(400, errors.join("; "));
+  const $set = { "checkoutProfile.updatedAt": new Date() };
+  for (const f of ["firstName", "lastName", "phone", "additionalPhone", "address", "state", "city", "deliveryMethod", "paymentMethod"]) {
+    if (value[f] !== null) $set[`checkoutProfile.${f}`] = value[f];
+  }
+  if (value.location?.lat != null) $set["checkoutProfile.location"] = value.location;
+  const user = await User.findByIdAndUpdate(userId, { $set }, { new: true })
+    .select("fullName firstname lastname mobile state city checkoutProfile")
+    .lean();
+  return profileOf(user);
+};
+
+const clearProfile = (userId) => User.updateOne({ _id: userId }, { $unset: { checkoutProfile: 1 } });
+
+// ── Delivery fee ─────────────────────────────────────────────────────────────
+
+/**
+ * Rider fee from the shop to the buyer, plus the GeoJSON point to store.
+ * Deliberately outside any transaction: the Mapbox calls are billed, and
+ * withTransaction() re-runs its callback on transient errors.
+ *
+ * The fee is measured from the shop of the first selected line — one rider,
+ * one pick-up — as before.
+ */
+const priceDelivery = async (entries, input) => {
+  let deliveryFee = 0;
+  let deliveryMetadata = null;
+  let placeDetails = null;
+  const loc = input.location;
+
+  if (input.deliveryMethod === DeliveryMethod.DELIVERY_AGENT) {
+    try {
+      const store = entries[0].product.store;
+      const storeLocation =
+        store.location?.coordinates?.length === 2
+          ? { lat: store.location.coordinates[1], lng: store.location.coordinates[0] }
+          : store.address;
+
+      let userLocation = fullAddress(input);
+      if (loc?.lat != null) {
+        userLocation = { lat: loc.lat, lng: loc.lng };
+      } else if (loc?.placeId) {
+        placeDetails = await mapboxService.getPlaceDetails(loc.placeId);
+        if (placeDetails) userLocation = { lat: placeDetails.lat, lng: placeDetails.lng };
+      }
+
+      const feeData = await deliveryFeeService.calculateDeliveryFee(storeLocation, userLocation);
+      deliveryFee = feeData.fee;
+      deliveryMetadata = {
+        distance: feeData.distance,
+        estimatedTime: feeData.estimatedTime,
+        calculatedAt: new Date(),
+        storeAddress: store.address,
+        fallback: feeData.fallback || false,
+      };
+    } catch (error) {
+      if (error.message.includes("exceeds maximum")) {
+        throw new CheckoutError(400, error.message, "too_far");
+      }
+      // Maps unavailable: flat fee rather than no order.
+      deliveryFee = appConfig.delivery.baseFee;
+      deliveryMetadata = {
+        distance: 0,
+        estimatedTime: 0,
+        calculatedAt: new Date(),
+        fallback: true,
+        error: error.message,
+      };
+      console.warn(`⚠️ Using fallback delivery fee: ${deliveryFee} NGN (${error.message})`);
+    }
+  }
+
+  let resolvedLocation;
+  if (loc?.lat != null) {
+    resolvedLocation = {
+      type: "Point",
+      coordinates: [loc.lng, loc.lat],
+      formattedAddress: fullAddress(input),
+    };
+  } else if (loc?.placeId) {
+    const details = placeDetails || (await mapboxService.getPlaceDetails(loc.placeId));
+    if (details) {
+      resolvedLocation = {
+        type: "Point",
+        coordinates: [details.lng, details.lat],
+        formattedAddress: details.formattedAddress,
+      };
+    }
+  }
+
+  return { deliveryFee, deliveryMetadata, resolvedLocation };
+};
+
+// ── Screens ──────────────────────────────────────────────────────────────────
+
+/** GET /api/checkout */
+const getCheckout = async (userId) => {
+  const [entries, user] = await Promise.all([
+    selectedEntries(userId),
+    User.findById(userId).select("fullName firstname lastname mobile state city checkoutProfile").lean(),
+  ]);
+  const summary = summaryOf(entries, null);
+  return {
+    profile: profileOf(user || {}),
+    items: itemRows(entries),
+    summary,
+    canPlaceOrder: entries.length > 0 && entries.every((e) => !e.resolved.issue),
+    deliveryOptions: deliveryOptions(entries),
+    paymentOptions: paymentOptions(summary.total),
+  };
+};
+
+/** Lines must be selected, buyable, and every shop must offer the method. */
+const assertOrderable = (entries, deliveryMethod) => {
+  if (!entries.length) {
+    throw new CheckoutError(400, "Add at least one cart item to your order first", "nothing_selected");
+  }
+  for (const store of storesOf(entries)) {
+    if (!isStorePublic(store)) {
+      throw new CheckoutError(400, `${store.name} is not taking orders right now. Remove its items to continue.`, "store_unavailable");
+    }
+    if (!offers(store, deliveryMethod)) {
+      throw new CheckoutError(
+        400,
+        `${store.name} does not offer ${FULFILMENT_FOR_DELIVERY_METHOD[deliveryMethod]}.`,
+        "delivery_method_unavailable",
+      );
+    }
+  }
+  const blocked = entries.find((e) => e.resolved.issue);
+  if (blocked) {
+    const label = variantLabel(blocked.resolved.variant?.options || blocked.line.options);
+    throw new CheckoutError(
+      400,
+      `${blocked.product.title}${label ? ` (${label})` : ""}: ${ISSUE_MESSAGES[blocked.resolved.issue]}. Update your cart to continue.`,
+      blocked.resolved.issue,
+    );
+  }
+};
+
+/** POST /api/checkout/quote — the Order Summary once a delivery method is picked. */
+const quote = async (userId, body) => {
+  const deliveryMethod = body.deliveryMethod;
+  if (!Object.values(DeliveryMethod).includes(deliveryMethod)) {
+    throw new CheckoutError(400, `deliveryMethod must be one of: ${Object.values(DeliveryMethod).join(", ")}`);
+  }
+  const { value, errors } = parseCheckoutInput(body, { partial: true });
+  if (errors.length) throw new CheckoutError(400, errors.join("; "));
+  if (deliveryMethod === DeliveryMethod.DELIVERY_AGENT && !value.address && !value.location) {
+    throw new CheckoutError(400, "address (or location) is required to price rider delivery");
+  }
+
+  const entries = await selectedEntries(userId);
+  assertOrderable(entries, deliveryMethod);
+  const { deliveryFee, deliveryMetadata } = await priceDelivery(entries, { ...value, deliveryMethod });
+  const summary = summaryOf(entries, deliveryFee);
+  return {
+    deliveryMethod,
+    summary,
+    deliveryFeeIsEstimate: Boolean(deliveryMetadata?.fallback),
+    estimate: estimateWindow(deliveryMethod),
+    paymentOptions: paymentOptions(summary.total),
+  };
+};
+
+/**
+ * Place an order from the selected cart lines.
+ *
+ * @param {Object} params
+ * @param {Object} params.user      { _id, email, mobile, fullName }
+ * @param {Object} params.input     parsed checkout input (see parseCheckoutInput),
+ *                                  or the legacy shape from /api/order/create
+ * @param {string} params.storedPaymentMethod  "cash" | "card" | "bank"
+ * @param {boolean} params.startPayment  open the hosted checkout after commit
+ * @param {string} [params.clientSideId]
+ * @param {Object} [params.actor]
+ * @returns {Promise<{ order, totalAmount, deliveryFee, idempotent, payment }>}
+ * @throws {CheckoutError}
+ */
+const placeOrder = async ({ user, input, storedPaymentMethod, startPayment, clientSideId, actor }) => {
+  const userId = user._id;
+
+  if (clientSideId) {
+    const existing = await Order.findOne({ clientSideId, orderedBy: userId });
+    if (existing) {
+      return { order: existing, totalAmount: existing.paymentIntent.amount, deliveryFee: existing.deliveryFee, idempotent: true, payment: null };
+    }
+  }
+
+  // Validate and price outside the transaction (billed maps calls), then
+  // re-read and re-check everything inside it.
+  const preview = await selectedEntries(userId);
+  assertOrderable(preview, input.deliveryMethod);
+
+  if (storedPaymentMethod === "cash") {
+    const previewTotal = summaryOf(preview, 0).total;
+    const cash = paymentOptions(previewTotal).find((o) => o.method === PAY.CASH);
+    if (!cash.available) throw new CheckoutError(400, cash.reason, "cash_unavailable");
+  }
+
+  const { deliveryFee, deliveryMetadata, resolvedLocation } = await priceDelivery(preview, input);
+
+  const session = await mongoose.startSession();
+  let orderId;
+  let totalAmount;
+  try {
+    await session.withTransaction(async () => {
+      const entries = await selectedEntries(userId, session);
+      assertOrderable(entries, input.deliveryMethod);
+
+      const itemsTotal = summarize(entries).itemsTotal;
+      totalAmount = money.add(itemsTotal, deliveryFee);
+      const orderNumber = await generateOrderNumber(session);
+
+      const order = new Order({
+        orderNumber,
+        // Unit prices snapshotted per line (see orderModel), at the chosen
+        // variant's price for a variable product.
+        products: entries.map(({ line, product, resolved }) => ({
+          product: product._id,
+          count: line.count,
+          store: product.store._id,
+          price: resolved.vendorUnitPrice,
+          listedPrice: resolved.unitPrice,
+          variant: resolved.variant?._id ?? null,
+          options: resolved.variant?.options || [],
+        })),
+        paymentIntent: {
+          id: uniqid(),
+          method: storedPaymentMethod,
+          amount: totalAmount,
+          status: PaymentStatus.UNPAID,
+          created: Date.now(),
+          currency: "NGN",
+        },
+        ...(input.firstName && {
+          customer: {
+            firstName: input.firstName,
+            lastName: input.lastName,
+            phone: input.phone,
+            additionalPhone: input.additionalPhone || undefined,
+          },
+        }),
+        deliveryMethod: input.deliveryMethod,
+        deliveryAddress: fullAddress(input),
+        deliveryState: input.state || undefined,
+        deliveryCity: input.city || undefined,
+        ...(resolvedLocation && { deliveryLocation: resolvedLocation }),
+        deliveryNotes: input.deliveryNotes || "",
+        deliveryFee,
+        deliveryMetadata,
+        deliveryStatus:
+          input.deliveryMethod === DeliveryMethod.DELIVERY_AGENT
+            ? DeliveryStatus.PENDING_ASSIGNMENT
+            : DeliveryStatus.ASSIGNED,
+        orderedBy: userId,
+        orderStatus: OrderStatus.PENDING,
+        statusHistory: [{ status: OrderStatus.PENDING, at: new Date(), role: "system" }],
+        paymentStatus: PaymentStatus.UNPAID,
+        paymentMethod: storedPaymentMethod,
+        clientSideId,
+      });
+      await order.save({ session });
+      orderId = order._id;
+
+      // Take the stock: guarded decrements, so a race that empties a shelf
+      // aborts the whole order. A variant's own stock and the product's total
+      // move together.
+      for (const { line, product, resolved } of entries) {
+        const n = line.count;
+        const v = resolved.variant;
+        const filter = v
+          ? { _id: product._id, quantity: { $gte: n }, variants: { $elemMatch: { _id: v._id, quantity: { $gte: n } } } }
+          : { _id: product._id, quantity: { $gte: n } };
+        const $inc = v
+          ? { quantity: -n, sold: n, "variants.$[v].quantity": -n, "variants.$[v].sold": n }
+          : { quantity: -n, sold: n };
+        const result = await Product.updateOne(filter, { $inc }, {
+          session,
+          ...(v && { arrayFilters: [{ "v._id": v._id }] }),
+        });
+        if (result.modifiedCount !== 1) {
+          const label = variantLabel(v?.options);
+          throw new CheckoutError(
+            400,
+            `${product.title}${label ? ` (${label})` : ""} no longer has ${n} in stock. Update your cart to continue.`,
+            "insufficient_stock",
+          );
+        }
+      }
+
+      // Only the ordered lines leave the cart.
+      const ordered = new Set(entries.map((e) => String(e.line._id)));
+      const cart = await Cart.findOne({ owner: userId }).session(session);
+      cart.products = cart.products.filter((l) => !ordered.has(String(l._id)));
+      cart.cartTotal = money.sum(cart.products, (l) => l.price || 0);
+      await cart.save({ session });
+    });
+  } catch (err) {
+    // A concurrent retry with the same clientSideId won the unique index.
+    if (err?.code === 11000 && clientSideId) {
+      const existing = await Order.findOne({ clientSideId, orderedBy: userId });
+      if (existing) {
+        return { order: existing, totalAmount: existing.paymentIntent.amount, deliveryFee: existing.deliveryFee, idempotent: true, payment: null };
+      }
+    }
+    throw err;
+  } finally {
+    await session.endSession();
+  }
+
+  const order = await Order.findById(orderId);
+
+  audit.log({
+    action: "order.created",
+    actor,
+    resource: { type: "order", id: order._id, displayName: `#${order.orderNumber}` },
+    changes: {
+      after: {
+        paymentMethod: storedPaymentMethod,
+        deliveryMethod: input.deliveryMethod,
+        totalAmount,
+        deliveryFee,
+        paymentStatus: "Unpaid",
+        orderStatus: OrderStatus.PENDING,
+      },
+    },
+  });
+
+  notifyPlaced(order).catch((e) => console.log("Notification error:", e.message));
+  publishStoreOrderEvent(order._id, ORDER_EVENT.CREATED);
+
+  // Online: open the hosted checkout now. A failure here leaves a valid,
+  // unpaid order the buyer can pay from their orders (POST
+  // /api/payment/initialize) — it never undoes the order.
+  let payment = null;
+  if (startPayment) {
+    try {
+      payment = { status: "started", ...(await startOrderPayment({ order, buyer: user, actor })) };
+    } catch (err) {
+      if (!(err instanceof PaymentStartError)) throw err;
+      payment = { status: "failed_to_start", message: err.message, retry: "POST /api/payment/initialize" };
+    }
+  }
+
+  return { order, totalAmount, deliveryFee, idempotent: false, payment };
+};
+
+async function notifyPlaced(order) {
+  const { sendOrderNotification, sendDeliveryAgentNotification } = require("../controllers/notification");
+  const rider = order.deliveryMethod === DeliveryMethod.DELIVERY_AGENT;
+  await sendOrderNotification(
+    order.orderedBy,
+    "Order Created Successfully",
+    `Your order #${order.orderNumber} has been created. ${rider ? "Waiting for delivery agent assignment." : "Ready for pickup."}`,
+    {
+      orderId: order._id.toString(),
+      orderNumber: order.orderNumber,
+      totalAmount: String(order.paymentIntent.amount),
+      deliveryMethod: order.deliveryMethod,
+    },
+    order._id,
+  );
+  if (rider) {
+    await sendDeliveryAgentNotification(
+      "new_order_available",
+      `New delivery order available: Order #${order.orderNumber}`,
+      {
+        orderId: order._id.toString(),
+        orderNumber: order.orderNumber,
+        deliveryAddress: order.deliveryAddress,
+        totalAmount: String(order.paymentIntent.amount),
+      },
+    );
+  }
+}
+
+module.exports = {
+  getCheckout,
+  quote,
+  placeOrder,
+  saveProfile,
+  clearProfile,
+  parseCheckoutInput,
+  paymentOptions,
+  CheckoutError,
+  PAY,
+};

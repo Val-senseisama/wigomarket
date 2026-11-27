@@ -329,7 +329,52 @@ const deriveTopLevel = (variants) => {
   };
 };
 
+/**
+ * A buyer's choice of version, from a request body: either `variantId` or
+ * `options`, given as [{ name, value }] or as { Size: "L", Color: "Brown" }.
+ * Returns clean [{ name, value }] options, or null when none were sent.
+ */
+const parseOptionsInput = (raw) => {
+  if (raw === undefined || raw === null) return null;
+  const pairs = Array.isArray(raw)
+    ? raw
+    : typeof raw === "object"
+      ? Object.entries(raw).map(([name, value]) => ({ name, value }))
+      : null;
+  if (!pairs) return null;
+  const clean = pairs
+    .filter((o) => o && isNonEmptyString(o.name) && isNonEmptyString(String(o.value ?? "")))
+    .map((o) => ({ name: o.name.trim(), value: String(o.value).trim() }));
+  return clean.length ? clean : null;
+};
+
+/**
+ * The variant a buyer picked: by id first, then by option combination
+ * (case-insensitive, any order). A seller's edit replaces the variants and with
+ * them their ids, so a cart or order keeps the options too and matches on
+ * those when the id has gone. Null when nothing matches.
+ */
+const findVariant = (product, { variantId, options } = {}) => {
+  const variants = Array.isArray(product?.variants) ? product.variants : [];
+  if (variantId) {
+    const byId = variants.find((v) => String(v._id) === String(variantId));
+    if (byId) return byId;
+  }
+  if (Array.isArray(options) && options.length) {
+    const key = combinationKey(options);
+    return variants.find((v) => combinationKey(v.options || []) === key) || null;
+  }
+  return null;
+};
+
+/** "L | Brown" — a variant's option values, for cart and order rows. */
+const variantLabel = (options) =>
+  Array.isArray(options) && options.length ? options.map((o) => o.value).join(" | ") : null;
+
 module.exports = {
+  parseOptionsInput,
+  findVariant,
+  variantLabel,
   validateVariants,
   deriveTopLevel,
   listedPriceFor,

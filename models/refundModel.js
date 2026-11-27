@@ -86,6 +86,10 @@ const refundSchema = new mongoose.Schema(
     items: [
       {
         product: { type: mongoose.Schema.Types.ObjectId, ref: "Product" },
+        // The order line refunded (order.products[]._id). One product can sit
+        // on several lines — one per variant — at different prices.
+        line: { type: mongoose.Schema.Types.ObjectId },
+        options: [{ name: String, value: String, _id: false }],
         title: String,
         quantity: { type: Number, min: 1 },
         unitPrice: Number, // what the buyer paid per unit (listed price)

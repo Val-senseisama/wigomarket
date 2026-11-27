@@ -25,6 +25,25 @@ const appConfig = {
       interstate: 2000,
       international: 5000,
     },
+
+    // "Expected Delivery: 12 April – 14 April" on the buyer's orders, counted
+    // in days from when the order was placed. Used until a rider sets
+    // order.estimatedDeliveryTime.
+    estimateDays: {
+      delivery_agent: { min: 1, max: 3 },
+      self_delivery: { min: 1, max: 2 }, // ready for pick-up
+    },
+  },
+
+  // Checkout
+  checkout: {
+    cashOnDelivery: {
+      // Set CASH_ON_DELIVERY_ENABLED=false to offer online payment only.
+      enabled: process.env.CASH_ON_DELIVERY_ENABLED !== "false",
+      // Orders above this total (items + delivery, NGN) must be paid online.
+      // 0 = no limit.
+      maxAmount: Number(process.env.CASH_ON_DELIVERY_MAX_AMOUNT || 0),
+    },
   },
 
   // Payment Configuration

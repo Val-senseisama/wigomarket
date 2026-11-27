@@ -7,6 +7,11 @@ const {
   confirmDelivery,
 } = require("../controllers/order");
 const {
+  getAwaitingConfirmation,
+  trackOrder,
+  respondToDelivery,
+} = require("../controllers/order/buyerOrders");
+const {
   getRefundable,
   createRefundRequest,
   listMyRefundRequests,
@@ -30,13 +35,18 @@ const router = express.Router();
  * @swagger
  * /api/order/create:
  *   post:
- *     summary: Create a new order
+ *     summary: Create an order (legacy — use POST /api/checkout/place-order)
+ *     deprecated: true
  *     description: |
- *       Builds the order from the buyer's cart. Refused (400) when any shop in
- *       the cart is hidden by its seller or suspended, or does not offer the
- *       chosen `deliveryMethod` — `delivery_agent` needs the shop's
- *       fulfilmentOptions to include `delivery`, `self_delivery` needs `pickup`
- *       (see PUT /api/store/settings). Shop opening hours do not block orders.
+ *       Orders the cart lines the buyer selected with "Add Order"
+ *       (`PATCH /api/user/cart/selection`) through the same code as
+ *       `POST /api/checkout/place-order`, and removes only those lines from
+ *       the cart. Records no customer details and does not start payment —
+ *       call `POST /api/payment/initialize` for a card/bank order.
+ *
+ *       Refused when nothing is selected, a selected line cannot be bought,
+ *       a shop is hidden/suspended, or a shop does not offer the chosen
+ *       `deliveryMethod` (see PUT /api/store/settings).
  *     tags: [Orders]
  *     security:
  *       - bearerAuth: []
@@ -46,42 +56,198 @@ const router = express.Router();
  *         application/json:
  *           schema:
  *             type: object
- *             required:
- *               - paymentMethod
- *               - deliveryMethod
- *               - deliveryAddress
+ *             required: [paymentMethod, deliveryMethod, deliveryAddress]
  *             properties:
- *               paymentMethod:
- *                 type: string
+ *               paymentMethod: { type: string, enum: [cash, card, bank] }
  *               deliveryMethod:
  *                 type: string
  *                 enum: [delivery_agent, self_delivery]
  *                 description: delivery_agent = rider delivery, self_delivery = buyer pickup
- *               deliveryAddress:
+ *               deliveryAddress: { type: string }
+ *               deliveryLocation:
  *                 type: object
- *               deliveryNotes:
- *                 type: string
+ *                 description: "{ lat, lng } or { placeId }"
+ *               deliveryNotes: { type: string }
+ *               clientSideId: { type: string, description: Idempotency key }
  *     responses:
  *       200:
- *         description: Order created successfully
+ *         description: Order created (or the existing order for a repeated clientSideId)
  *       400:
- *         description: Bad request — empty cart, invalid method, insufficient stock, a shop not taking orders, or a shop that does not offer the chosen delivery method
+ *         description: Invalid input, nothing selected, a selected line out of stock or unavailable, a shop not taking orders, or a shop that does not offer the chosen delivery method
  */
 router.post("/create", authMiddleware, createOrder);
 
 /**
  * @swagger
+ * components:
+ *   schemas:
+ *     BuyerOrderItem:
+ *       type: object
+ *       properties:
+ *         lineId: { type: string }
+ *         productId: { type: string }
+ *         title: { type: string, example: "One Life Graphic T-shirt" }
+ *         image: { type: string, nullable: true, description: "The variant's image when it has one, else the product's" }
+ *         variant:
+ *           type: object
+ *           nullable: true
+ *           properties:
+ *             options:
+ *               type: array
+ *               items: { type: object, properties: { name: { type: string }, value: { type: string } } }
+ *               example: [{ name: Size, value: L }, { name: Color, value: Brown }]
+ *             label: { type: string, example: "L | Brown" }
+ *         count: { type: integer, example: 1 }
+ *         unitPrice: { type: number, description: Price paid per unit (NGN), example: 250000 }
+ *         lineTotal: { type: number, example: 250000 }
+ *         store: { type: object, properties: { id: { type: string }, name: { type: string } } }
+ *         isRated: { type: boolean, description: The buyer has reviewed this product }
+ *         canRate:
+ *           type: boolean
+ *           description: Show "Rate Product" — delivered and not yet reviewed. Submit with POST /api/product/{productId}/reviews.
+ *     BuyerOrder:
+ *       type: object
+ *       properties:
+ *         id: { type: string }
+ *         orderNumber: { type: string, example: "WM1201" }
+ *         placedAt: { type: string, format: date-time }
+ *         status: { type: string, enum: [pending, confirmed, preparing, pickUpReady, inTransit, delivered, cancelled] }
+ *         stage:
+ *           type: string
+ *           enum: [awaiting_payment, placed, processing, ready_for_pickup, awaiting_rider, on_delivery, delivered, cancelled]
+ *         statusLabel: { type: string, example: "On Delivery", description: The status pill text }
+ *         deliveryMethod: { type: string, enum: [delivery_agent, self_delivery] }
+ *         deliveryMethodLabel: { type: string, example: "WiGo Rider" }
+ *         paymentMethod: { type: string, enum: [online, cash] }
+ *         paymentMethodLabel: { type: string, example: "Cash on Delivery" }
+ *         paymentStatus: { type: string, example: "Unpaid" }
+ *         isPaid: { type: boolean }
+ *         canPay:
+ *           type: boolean
+ *           description: Unpaid online order — show "Make Payment" (POST /api/payment/initialize)
+ *         expectedDelivery:
+ *           type: object
+ *           nullable: true
+ *           description: '"Expected Delivery: 12 April – 14 April". Null once delivered or cancelled.'
+ *           properties:
+ *             from: { type: string, format: date-time }
+ *             to: { type: string, format: date-time }
+ *         deliveredAt: { type: string, format: date-time, nullable: true, description: '"Delivered On"' }
+ *         customer:
+ *           type: object
+ *           nullable: true
+ *           properties:
+ *             firstName: { type: string }
+ *             lastName: { type: string }
+ *             phone: { type: string }
+ *             additionalPhone: { type: string, nullable: true }
+ *         deliveryAddress: { type: string }
+ *         items:
+ *           type: array
+ *           items: { $ref: '#/components/schemas/BuyerOrderItem' }
+ *         itemCount: { type: integer }
+ *         totals:
+ *           type: object
+ *           properties:
+ *             itemsTotal: { type: number }
+ *             deliveryFee: { type: number }
+ *             total: { type: number }
+ *             currency: { type: string, example: NGN }
+ *         canTrack: { type: boolean, description: Show "Track Order" (not delivered or cancelled) }
+ *         awaitingYourConfirmation:
+ *           type: boolean
+ *           description: The rider marked it delivered and the buyer has not answered — show the sticky "Have you received your order?" prompt
+ *         canConfirmReceipt:
+ *           type: boolean
+ *           description: '"Yes, order received" is still possible (also after a "Not yet")'
  * /api/order/my-orders:
  *   get:
- *     summary: Get logged-in user's orders
+ *     summary: Your Orders
+ *     description: |
+ *       The buyer's orders, newest first. Render one row per `items[]` entry
+ *       (image, title, `variant.label`, `lineTotal`, `count`) with the order's
+ *       `statusLabel`, `expectedDelivery` / `deliveredAt`, and "Track Order"
+ *       (`canTrack`) or "Rate Product" (`items[].canRate`).
+ *
+ *       `awaitingConfirmation` lists every order behind the sticky
+ *       "Have you received your order?" prompt (whatever page or filter is
+ *       open) — show it while the array is non-empty and answer with
+ *       `POST /api/order/{id}/delivery-response`.
+ *     tags: [Orders]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: query
+ *         name: status
+ *         schema: { type: string, enum: [all, ongoing, delivered, cancelled], default: all }
+ *       - in: query
+ *         name: page
+ *         schema: { type: integer, default: 1 }
+ *       - in: query
+ *         name: limit
+ *         schema: { type: integer, default: 10, maximum: 50 }
+ *     responses:
+ *       200:
+ *         description: A page of orders
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success: { type: boolean }
+ *                 data:
+ *                   type: object
+ *                   properties:
+ *                     orders:
+ *                       type: array
+ *                       items: { $ref: '#/components/schemas/BuyerOrder' }
+ *                     awaitingConfirmation:
+ *                       type: array
+ *                       items: { $ref: '#/components/schemas/BuyerOrder' }
+ *                     pagination:
+ *                       type: object
+ *                       properties:
+ *                         page: { type: integer }
+ *                         limit: { type: integer }
+ *                         total: { type: integer }
+ *                         pages: { type: integer }
+ *                     filter: { type: string }
+ */
+router.get("/my-orders", authMiddleware, getOrders);
+
+/**
+ * @swagger
+ * /api/order/awaiting-confirmation:
+ *   get:
+ *     summary: Orders waiting for "Have you received your order?"
+ *     description: |
+ *       Orders the rider has marked delivered that the buyer has not answered,
+ *       oldest first — the list for the sticky prompt (product images and
+ *       names are in `items[]`). Also returned as `awaitingConfirmation` by
+ *       `GET /api/order/my-orders`. After a "Not yet" an order leaves this list
+ *       until the rider confirms delivery again.
  *     tags: [Orders]
  *     security:
  *       - bearerAuth: []
  *     responses:
  *       200:
- *         description: List of orders
+ *         description: Orders to confirm (empty array when none)
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success: { type: boolean }
+ *                 data:
+ *                   type: array
+ *                   items:
+ *                     allOf:
+ *                       - $ref: '#/components/schemas/BuyerOrder'
+ *                       - type: object
+ *                         properties:
+ *                           riderConfirmedAt: { type: string, format: date-time }
  */
-router.get("/my-orders", authMiddleware, getOrders);
+router.get("/awaiting-confirmation", authMiddleware, getAwaitingConfirmation);
 
 // ── Refund requests (buyer) ─────────────────────────────────────────────────
 // Declared before GET /:id so "refund-requests" is not taken for an order id.
@@ -174,7 +340,11 @@ router.get("/my-orders", authMiddleware, getOrders);
  *             type: object
  *             properties:
  *               productId: { type: string }
- *               title: { type: string }
+ *               line: { type: string, description: The order line refunded }
+ *               options:
+ *                 type: array
+ *                 items: { type: object, properties: { name: { type: string }, value: { type: string } } }
+ *               title: { type: string, example: "One Life Graphic T-shirt (L | Brown)" }
  *               quantity: { type: integer }
  *               unitPrice: { type: number, description: What the buyer paid per unit }
  *         amount: { type: number, description: Naira refunded to the buyer (what they paid for these items; delivery fee excluded) }
@@ -415,9 +585,15 @@ router.post("/refund-requests/:requestId/withdraw", authMiddleware, withdrawRefu
  *                             type: array
  *                             items:
  *                               type: object
+ *                               description: One row per order line — a product bought in two sizes is two rows.
  *                               properties:
+ *                                 lineId: { type: string, description: "Send as items[].lineId when requesting" }
  *                                 productId: { type: string }
  *                                 title: { type: string }
+ *                                 variant: { type: string, nullable: true, example: "L | Brown" }
+ *                                 options:
+ *                                   type: array
+ *                                   items: { type: object, properties: { name: { type: string }, value: { type: string } } }
  *                                 image: { type: string, nullable: true }
  *                                 unitPrice: { type: number, description: What the buyer paid per unit }
  *                                 purchased: { type: integer }
@@ -465,9 +641,10 @@ router.get("/:id/refundable", authMiddleware, getRefundable);
  *                 description: Which items and how many. Omit to request everything still refundable from this seller.
  *                 items:
  *                   type: object
- *                   required: [productId, quantity]
+ *                   required: [quantity]
  *                   properties:
- *                     productId: { type: string }
+ *                     lineId: { type: string, description: "From GET /api/order/{id}/refundable. Required when the product was bought in more than one option." }
+ *                     productId: { type: string, description: Accepted instead of lineId when the product has a single line }
  *                     quantity: { type: integer, minimum: 1 }
  *               reason:
  *                 type: string
@@ -477,7 +654,7 @@ router.get("/:id/refundable", authMiddleware, getRefundable);
  *                 maxLength: 2000
  *           example:
  *             storeId: "66fa0b1e9b1e8a0012ab2222"
- *             items: [{ productId: "66fa0b1e9b1e8a0012ab1111", quantity: 1 }]
+ *             items: [{ lineId: "66fa0b1e9b1e8a0012ab3333", quantity: 1 }]
  *             reason: damaged
  *             details: "The pack was torn open when it arrived."
  *     responses:
@@ -508,6 +685,10 @@ router.post("/:id/refund-requests", authMiddleware, createRefundRequest);
  * /api/order/{id}:
  *   get:
  *     summary: Get order by ID
+ *     description: >
+ *       The raw order, for its buyer, its assigned rider, a seller with items
+ *       in it, or an admin — anyone else gets 404. Buyer screens use
+ *       GET /api/order/{id}/track.
  *     tags: [Orders]
  *     security:
  *       - bearerAuth: []
@@ -525,6 +706,126 @@ router.post("/:id/refund-requests", authMiddleware, createRefundRequest);
  *         description: Order not found
  */
 router.get("/:id", authMiddleware, getOrderById);
+
+/**
+ * @swagger
+ * /api/order/{id}/track:
+ *   get:
+ *     summary: Track Order
+ *     description: |
+ *       The Track Order screen: the order (items, seller, `expectedDelivery`)
+ *       and its status timeline. Steps for a rider order: Order Placed →
+ *       Order Confirmed → Out For Delivery → Delivered; for a pick-up order the
+ *       third step is "Ready for Pick-up" and the last "Picked Up". A
+ *       cancelled order ends with a "Cancelled" step. `rider` is set while a
+ *       rider is collecting or delivering it. Only the buyer's own orders.
+ *     tags: [Orders]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema: { type: string }
+ *     responses:
+ *       200:
+ *         description: The order with its timeline
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success: { type: boolean }
+ *                 data:
+ *                   allOf:
+ *                     - $ref: '#/components/schemas/BuyerOrder'
+ *                     - type: object
+ *                       properties:
+ *                         sellers:
+ *                           type: array
+ *                           items: { type: object, properties: { id: { type: string }, name: { type: string, example: "TrendyFoots NG" } } }
+ *                         timeline:
+ *                           type: array
+ *                           items:
+ *                             type: object
+ *                             properties:
+ *                               key: { type: string, enum: [placed, confirmed, out_for_delivery, ready, delivered, cancelled] }
+ *                               title: { type: string, example: "Order Confirmed" }
+ *                               description: { type: string, nullable: true, example: "Your order has been received. The seller has been notified and your payment is securely held." }
+ *                               at: { type: string, format: date-time, nullable: true }
+ *                               completed: { type: boolean, description: Ticked }
+ *                               current: { type: boolean, description: The latest ticked step }
+ *                         rider:
+ *                           type: object
+ *                           nullable: true
+ *                           properties:
+ *                             name: { type: string }
+ *                             phone: { type: string }
+ *                             image: { type: string, nullable: true }
+ *                             vehicle: { type: string, nullable: true }
+ *       404:
+ *         description: Not found, or not the buyer's order
+ */
+router.get("/:id/track", authMiddleware, trackOrder);
+
+/**
+ * @swagger
+ * /api/order/{id}/delivery-response:
+ *   post:
+ *     summary: Answer "Have you received your order?"
+ *     description: |
+ *       `received: true` ("Yes, Order Received") records the buyer's
+ *       confirmation. With the rider's confirmation already in, the order
+ *       becomes `delivered` and the rider's fee is released (`delivered: true`).
+ *
+ *       `received: false` ("Not Yet") records that the buyer has not got it,
+ *       opens a support request (`supportReference`, visible under the buyer's
+ *       support requests) and alerts the admins. The prompt goes away; it comes
+ *       back only if the rider marks the order delivered again. The buyer can
+ *       still answer `received: true` later (`canConfirmReceipt`).
+ *     tags: [Orders]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema: { type: string }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [received]
+ *             properties:
+ *               received: { type: boolean }
+ *               note: { type: string, maxLength: 1000, description: "Optional; with received false" }
+ *     responses:
+ *       200:
+ *         description: Answer recorded
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success: { type: boolean }
+ *                 message: { type: string }
+ *                 data:
+ *                   type: object
+ *                   properties:
+ *                     received: { type: boolean }
+ *                     delivered: { type: boolean }
+ *                     supportReference: { type: string, example: "SR-7K2Q9XHD" }
+ *                     order: { $ref: '#/components/schemas/BuyerOrder' }
+ *       400:
+ *         description: received missing
+ *       404:
+ *         description: Not the buyer's order
+ *       409:
+ *         description: Cancelled, already delivered, or ("Not yet") the rider has not marked it delivered
+ */
+router.post("/:id/delivery-response", authMiddleware, respondToDelivery);
 
 /**
  * @swagger
@@ -583,8 +884,10 @@ router.put("/:id/status", authMiddleware, isAdmin, updateOrderStatus);
  * @swagger
  * /api/order/confirm-delivery:
  *   post:
- *     summary: Customer confirms delivery receipt
+ *     summary: Customer confirms delivery receipt (legacy)
  *     description: |
+ *       Prefer `POST /api/order/{id}/delivery-response` with `received: true`.
+ *
  *       Called by the customer when they physically receive their order.
  *       If the delivery agent has already confirmed on their end, the agent's
  *       earnings are credited immediately and both parties are notified by email (sent via background queue).

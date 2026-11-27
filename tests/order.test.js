@@ -123,7 +123,7 @@ describe("Orders - POST /api/order/create", () => {
     const Cart = require("../models/cartModel");
     await Cart.create({
       owner: user._id,
-      products: [{ product: product._id, count: 2, price: 1, store: otherStore._id }],
+      products: [{ product: product._id, count: 2, price: 1, store: otherStore._id, selected: true }],
       cartTotal: 1,
     });
 

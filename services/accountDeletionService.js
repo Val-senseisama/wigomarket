@@ -112,6 +112,7 @@ const anonymiseAccount = async (user) => {
       pendingEmail: 1,
       address: 1,
       residentialAddress: 1,
+      checkoutProfile: 1,
       city: 1,
       state: 1,
       image: 1,

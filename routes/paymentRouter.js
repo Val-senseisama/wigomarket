@@ -86,12 +86,16 @@ router.post("/webhook", handlePaymentWebhook); // legacy Flutterwave URL
  * @swagger
  * /api/payment/initialize:
  *   post:
- *     summary: Start checkout for an order
+ *     summary: Pay for an order (or retry)
  *     description: |
  *       Opens a hosted checkout with the active payment provider (Monnify by
- *       default) and returns its URL. Each call opens a fresh checkout under a
- *       new `reference`, so a buyer who closed the tab can call it again.
- *       After paying, the buyer is sent to
+ *       default) and returns its URL. `POST /api/checkout/place-order` already
+ *       does this for an online order; call this one to retry — when that
+ *       response had `payment.status: failed_to_start`, or from "Make Payment"
+ *       on an unpaid order (`canPay` in GET /api/order/my-orders). Each call
+ *       opens a fresh checkout under a new `reference`, so a buyer who closed
+ *       the tab can call it again. Refused (400) for a paid, cancelled or
+ *       cash-on-delivery order. After paying, the buyer is sent to
  *       `FRONTEND_URL/payment/callback?orderId=<orderId>`; the client then
  *       calls `POST /api/payment/verify`.
  *     tags:

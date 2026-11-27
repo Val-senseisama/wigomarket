@@ -91,8 +91,21 @@ async function agentConfirmDelivery(orderId, agentUserId, actorContext = {}) {
     return _creditEarnings(order, agentUserId, actorContext);
   }
 
-  // Otherwise email customer asking them to confirm
+  // Otherwise ask the customer to confirm: email, plus a push that opens the
+  // "Have you received your order?" prompt (GET /api/order/awaiting-confirmation).
   sendConfirmDeliveryRequestEmail(order.orderedBy, order);
+  try {
+    const { sendOrderNotification } = require("../controllers/notification");
+    sendOrderNotification(
+      order.orderedBy._id,
+      "Have you received your order?",
+      `Your rider has marked order #${order.orderNumber || order._id} as delivered. Please confirm.`,
+      { type: "confirm_delivery", orderId: String(order._id), orderNumber: order.orderNumber || "" },
+      order._id,
+    ).catch((e) => console.log("Notification error:", e.message));
+  } catch (e) {
+    console.log("Notification error:", e.message);
+  }
 
   return { credited: false, reason: "awaiting_customer_confirmation" };
 }

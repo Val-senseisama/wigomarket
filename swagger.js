@@ -207,6 +207,7 @@ const options = {
     "./routes/productRouter.js",
     "./routes/storeRouter.js",
     "./routes/orderRouter.js",
+    "./routes/checkoutRouter.js",
     "./routes/deliveryAgentRouter.js",
     "./routes/paymentRouter.js",
     "./routes/locationTrackingRouter.js",

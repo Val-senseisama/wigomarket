@@ -12,6 +12,7 @@ const {
 } = require("../utils/orderStatus");
 const audit = require("./auditService");
 const { publishStoreOrderEvent } = require("./storeOrderEvents");
+const { findVariant } = require("../utils/productVariants");
 
 /**
  * Error thrown when a status transition is rejected by the state machine.
@@ -30,15 +31,57 @@ class OrderTransitionError extends Error {
 // from the seller (services/orderRefundService) — cancelling moves no money,
 // and claiming "Refunded" here would say it had.
 const applyCancellationSideEffects = async (order, setFields, session) => {
-  const productUpdates = (order.products || [])
-    .filter((item) => item.product)
-    .map((item) => ({
+  const lines = (order.products || []).filter((item) => item.product);
+
+  // A variant line goes back to that variant — matched by its options, since
+  // a seller's edit may have re-created the variant under a new id. If the
+  // seller has since withdrawn that combination there is nowhere to put it,
+  // and the product total (always the sum of its variants) is left alone.
+  const variantLines = lines.filter((item) => item.options?.length);
+  const variantProducts = variantLines.length
+    ? await Product.find(
+        { _id: { $in: variantLines.map((i) => i.product._id || i.product) } },
+        "variants._id variants.options",
+      )
+        .session(session)
+        .lean()
+    : [];
+  const byId = new Map(variantProducts.map((p) => [String(p._id), p]));
+
+  const productUpdates = [];
+  for (const item of lines) {
+    const productId = item.product._id || item.product;
+    if (!item.options?.length) {
+      productUpdates.push({
+        updateOne: {
+          // Guard sold >= count so a double-cancel can never push sold negative.
+          filter: { _id: productId, sold: { $gte: item.count } },
+          update: { $inc: { quantity: item.count, sold: -item.count } },
+        },
+      });
+      continue;
+    }
+    const variant = findVariant(byId.get(String(productId)), { variantId: item.variant, options: item.options });
+    if (!variant) continue;
+    productUpdates.push({
       updateOne: {
-        // Guard sold >= count so a double-cancel can never push sold negative.
-        filter: { _id: item.product._id || item.product, sold: { $gte: item.count } },
-        update: { $inc: { quantity: item.count, sold: -item.count } },
+        filter: {
+          _id: productId,
+          sold: { $gte: item.count },
+          variants: { $elemMatch: { _id: variant._id, sold: { $gte: item.count } } },
+        },
+        update: {
+          $inc: {
+            quantity: item.count,
+            sold: -item.count,
+            "variants.$[v].quantity": item.count,
+            "variants.$[v].sold": -item.count,
+          },
+        },
+        arrayFilters: [{ "v._id": variant._id }],
       },
-    }));
+    });
+  }
 
   if (productUpdates.length > 0) {
     await Product.bulkWrite(productUpdates, { session });

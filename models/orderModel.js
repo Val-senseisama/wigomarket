@@ -33,8 +33,31 @@ var orderSchema = new mongoose.Schema(
         // readers fall back to the product (see services/commissionService).
         price: { type: Number },
         listedPrice: { type: Number },
+        // The version bought, for a "variable" product: its id at order time
+        // and its options ([{ name: "Size", value: "L" }]). The options are
+        // what the seller packs, and what stock is returned to on a cancel —
+        // a later variant edit can change the id but not the combination.
+        variant: { type: mongoose.Schema.Types.ObjectId, default: null },
+        options: [
+          {
+            name: { type: String },
+            value: { type: String },
+            _id: false,
+          },
+        ],
       },
     ],
+    // Who receives the order, from the checkout's Customer Information step.
+    // Riders and sellers contact this person, not necessarily the account
+    // holder. Absent on orders placed through the legacy /api/order/create.
+    customer: {
+      firstName: { type: String, trim: true },
+      lastName: { type: String, trim: true },
+      phone: { type: String, trim: true },
+      additionalPhone: { type: String, trim: true },
+    },
+    deliveryState: { type: String, trim: true },
+    deliveryCity: { type: String, trim: true },
     paymentIntent: {},
     // Canonical lifecycle state. Transitions are enforced by
     // services/orderTransitionService via the utils/orderStatus state machine.
@@ -143,6 +166,13 @@ var orderSchema = new mongoose.Schema(
       agentConfirmedAt: Date,
       customerConfirmed: { type: Boolean, default: false },
       customerConfirmedAt: Date,
+      // The buyer answered "Not yet" to "Have you received your order?" after
+      // the rider marked it delivered. Opens a support request; the buyer can
+      // still confirm later. The prompt comes back only if the rider confirms
+      // again after this.
+      customerDisputedAt: Date,
+      customerDisputeNote: String,
+      supportReference: String,
     },
     // Optimistic lock used by the pending-payment cron
     // Prevents duplicate wallet credits if two server instances race

@@ -156,6 +156,9 @@ const serializeLineItem = (line) => {
     productId: product?._id || line.product || null,
     title: product?.title || "Unknown product",
     image: firstImage(product?.images),
+    // The version to pack, for a product with versions: "L | Brown".
+    options: line.options || [],
+    variant: (line.options || []).map((o) => o.value).join(" | ") || null,
     quantity,
     unitPrice: unit,
     subtotal: money.multiply(unit, quantity),
@@ -272,6 +275,15 @@ const serializeOrderDetail = (order, { role } = {}) => {
       mobile: order.orderedBy?.mobile || null,
       email: order.orderedBy?.email || null,
     },
+    // Who receives it, from checkout (null for legacy orders) — call this
+    // number about the delivery.
+    recipient: order.customer?.firstName
+      ? {
+          name: [order.customer.firstName, order.customer.lastName].filter(Boolean).join(" "),
+          phone: order.customer.phone || null,
+          additionalPhone: order.customer.additionalPhone || null,
+        }
+      : null,
 
     delivery: {
       type: deliveryTypeLabel(order.deliveryMethod),

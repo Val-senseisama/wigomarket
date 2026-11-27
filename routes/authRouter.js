@@ -32,6 +32,7 @@ const {
   verifyResetToken,
 } = require("../controllers/user");
 const { authMiddleware, isAdmin } = require("../middleware/authMiddleware");
+const { setCartSelection } = require("../controllers/user/cartHandlers");
 const rateLimit = require("express-rate-limit");
 const router = express.Router();
 
@@ -970,11 +971,27 @@ router.get("/logout", logoutUser);
  *     CartItem:
  *       type: object
  *       properties:
+ *         lineId:
+ *           type: string
+ *           description: This line's id — use it for quantity, delete and "Add Order". A product bought in two sizes has two lines.
  *         productId: { type: string }
  *         product:
  *           $ref: '#/components/schemas/ProductCard'
+ *         variant:
+ *           type: object
+ *           nullable: true
+ *           description: The version chosen, for a product with versions; null for a single product.
+ *           properties:
+ *             id: { type: string, nullable: true, description: Null when the seller has withdrawn this option (see issue) }
+ *             options:
+ *               type: array
+ *               items: { type: object, properties: { name: { type: string }, value: { type: string } } }
+ *               example: [{ name: Size, value: L }, { name: Color, value: Brown }]
+ *             label: { type: string, example: "L | Brown" }
+ *             image: { type: string, nullable: true }
  *         count: { type: integer, example: 2 }
- *         unitPrice: { type: number, description: "The product's current listedPrice (NGN)", example: 5100 }
+ *         unitPrice: { type: number, description: "Current listedPrice of the product, or of the chosen variant (NGN)", example: 5100 }
+ *         compareAtUnitPrice: { type: number, nullable: true, description: 'The slashed "was" price per unit, if any' }
  *         lineTotal: { type: number, description: "unitPrice × count", example: 10200 }
  *         store:
  *           type: object
@@ -984,12 +1001,15 @@ router.get("/logout", logoutUser);
  *         available:
  *           type: boolean
  *           description: False when the line cannot be checked out — see `issue`. Unavailable lines are not in cartTotal.
+ *         selected:
+ *           type: boolean
+ *           description: Ticked with "Add Order" — only selected, available lines are checked out. Unavailable lines are always false.
  *         issue:
  *           type: string
  *           nullable: true
- *           enum: [out_of_stock, insufficient_stock, unavailable]
+ *           enum: [out_of_stock, insufficient_stock, unavailable, choose_option, option_unavailable]
  *         issueMessage: { type: string, nullable: true, example: "Out of stock" }
- *         maxQuantity: { type: integer, description: Units in stock — cap the quantity stepper here, example: 8 }
+ *         maxQuantity: { type: integer, description: Units in stock (of the chosen variant) — cap the quantity stepper here, example: 8 }
  *     CartView:
  *       type: object
  *       properties:
@@ -1003,6 +1023,13 @@ router.get("/logout", logoutUser);
  *         hasUnavailableItems:
  *           type: boolean
  *           description: True when some line must be removed or reduced before checkout.
+ *         summary:
+ *           description: The Order Summary panel — selected, available lines only, counts included. deliveryFee is null in the cart (priced at checkout).
+ *           allOf:
+ *             - $ref: '#/components/schemas/CheckoutSummary'
+ *             - type: object
+ *               properties:
+ *                 canCheckout: { type: boolean, description: Enable "Go to Checkout" — at least one line selected }
  *     CartResponse:
  *       type: object
  *       properties:
@@ -1743,7 +1770,10 @@ router.put("/unblock-user/:id", authMiddleware, isAdmin, unblockUser);
  * /api/user/update-cart:
  *   put:
  *     summary: Set a cart line's quantity
- *     description: Sets the quantity of a product already in the cart. `newCount` 0 removes it.
+ *     description: >
+ *       Sets the quantity of a cart line. `newCount` 0 removes it. Send
+ *       `lineId`; `productId` still works while that product has a single line
+ *       (409 `line_ambiguous` otherwise).
  *     tags:
  *       - Cart
  *     security:
@@ -1754,9 +1784,10 @@ router.put("/unblock-user/:id", authMiddleware, isAdmin, unblockUser);
  *         application/json:
  *           schema:
  *             type: object
- *             required: [productId, newCount]
+ *             required: [newCount]
  *             properties:
- *               productId: { type: string }
+ *               lineId: { type: string }
+ *               productId: { type: string, description: "Instead of lineId, for a product with one line" }
  *               newCount: { type: integer, minimum: 0, example: 3 }
  *     responses:
  *       200:
@@ -1767,7 +1798,9 @@ router.put("/unblock-user/:id", authMiddleware, isAdmin, unblockUser);
  *       400:
  *         description: Invalid input, or more than is in stock
  *       404:
- *         description: Product not in cart
+ *         description: Line not in cart
+ *       409:
+ *         description: productId matches several lines — send lineId
  */
 router.put("/update-cart", authMiddleware, updateCart);
 /**
@@ -1775,14 +1808,26 @@ router.put("/update-cart", authMiddleware, updateCart);
  * /api/user/add-cart:
  *   post:
  *     summary: Add to cart
- *     description: >
- *       Adds `count` units of a product (on top of any already in the cart).
- *       The shop is taken from the product. Returns the whole cart; the
- *       product's card state is `isInCart: true` with the new `cartQuantity`.
- *       The legacy body `{ product: { _id, count } }` is still accepted.
+ *     description: |
+ *       Adds `count` units on top of any already in the cart. The shop is
+ *       taken from the product. Returns the whole cart; the product's card
+ *       state is `isInCart: true` with the new `cartQuantity` (summed across
+ *       its lines). The legacy body `{ product: { _id, count } }` is still
+ *       accepted.
  *
- *       Products with `hasVariants: true` need a size/colour choice, which the
- *       cart does not record yet — send buyers to the product page for those.
+ *       **Products with versions** (`hasVariants: true`, `productType:
+ *       variable`) need the buyer's choice: send `variantId` (an
+ *       `inventory.variants[].id` from GET /api/product/{id}) or `options`
+ *       (`{ "Size": "L", "Color": "Brown" }` or `[{ name, value }]`). Each
+ *       combination is its own cart line with its own price and stock; adding
+ *       the same combination again adds to that line. Without a choice → 400
+ *       `variant_required`; a combination the seller does not sell → 400
+ *       `variant_not_found`. On the product page, grey out values with no
+ *       in-stock variant for the other values already chosen
+ *       (`variants[].inStock`).
+ *
+ *       `select: true` also ticks "Add Order" on the line (e.g. a "Buy now"
+ *       button that goes straight to checkout).
  *     tags:
  *       - Cart
  *     security:
@@ -1797,6 +1842,16 @@ router.put("/update-cart", authMiddleware, updateCart);
  *             properties:
  *               productId: { type: string }
  *               count: { type: integer, minimum: 1, default: 1 }
+ *               variantId: { type: string, description: Products with versions — the chosen variant }
+ *               options:
+ *                 description: Products with versions — instead of variantId
+ *                 oneOf:
+ *                   - type: object
+ *                     additionalProperties: { type: string }
+ *                     example: { Size: L, Color: Brown }
+ *                   - type: array
+ *                     items: { type: object, properties: { name: { type: string }, value: { type: string } } }
+ *               select: { type: boolean, default: false }
  *     responses:
  *       200:
  *         description: The cart after the change
@@ -1804,7 +1859,7 @@ router.put("/update-cart", authMiddleware, updateCart);
  *           application/json:
  *             schema: { $ref: '#/components/schemas/CartResponse' }
  *       400:
- *         description: Invalid input, out of stock, or more than is in stock
+ *         description: Invalid input, out of stock, more than is in stock, or a missing/unknown variant (code variant_required / variant_not_found)
  *       404:
  *         description: Product not found or not on the storefront
  */
@@ -1831,8 +1886,11 @@ router.post("/empty-cart", authMiddleware, emptyCart);
  * @swagger
  * /api/user/cart/{productId}:
  *   delete:
- *     summary: Remove a product from the cart
- *     description: Idempotent — removing a product that is not in the cart returns 200.
+ *     summary: Remove from the cart
+ *     description: >
+ *       Pass a `lineId` to remove that line, or a `productId` to remove every
+ *       line of that product. Idempotent — removing something not in the cart
+ *       returns 200.
  *     tags:
  *       - Cart
  *     security:
@@ -1841,6 +1899,7 @@ router.post("/empty-cart", authMiddleware, emptyCart);
  *       - in: path
  *         name: productId
  *         required: true
+ *         description: A cart lineId or a productId
  *         schema: { type: string }
  *     responses:
  *       200:
@@ -1850,6 +1909,52 @@ router.post("/empty-cart", authMiddleware, emptyCart);
  *             schema: { $ref: '#/components/schemas/CartResponse' }
  */
 router.delete("/cart/:productId", authMiddleware, removeFromCart);
+/**
+ * @swagger
+ * /api/user/cart/selection:
+ *   patch:
+ *     summary: Add Order / Remove Order
+ *     description: |
+ *       Ticks (`selected: true`, "Add Order") or unticks ("Remove Order")
+ *       cart lines for checkout. Only selected lines are ordered; after a
+ *       successful order just those lines leave the cart. New lines start
+ *       unselected (unless added with `select: true`). `summary` in the
+ *       response covers the selected lines, counts included.
+ *
+ *       Send `lineIds`, or `all: true` for "select all" / "clear". A line that
+ *       cannot be bought (out of stock, …) cannot be selected: 400 with its
+ *       issue as `code` (`all: true` just skips it).
+ *     tags:
+ *       - Cart
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [selected]
+ *             properties:
+ *               lineIds: { type: array, items: { type: string }, maxItems: 200 }
+ *               all: { type: boolean }
+ *               selected: { type: boolean }
+ *           examples:
+ *             addOrder: { value: { lineIds: ["66fa0b1e9b1e8a0012ab3333"], selected: true } }
+ *             removeOrder: { value: { lineIds: ["66fa0b1e9b1e8a0012ab3333"], selected: false } }
+ *             selectAll: { value: { all: true, selected: true } }
+ *     responses:
+ *       200:
+ *         description: The cart after the change
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/CartResponse' }
+ *       400:
+ *         description: Invalid body, or a line that cannot be bought
+ *       404:
+ *         description: A lineId is not in the cart
+ */
+router.patch("/cart/selection", authMiddleware, setCartSelection);
 /**
  * @swagger
  * /api/user/verify:

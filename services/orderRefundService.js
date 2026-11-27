@@ -120,10 +120,12 @@ const orderIneligibility = (order, now = new Date()) => {
 };
 
 /**
- * Quantity of each product already refunded, or tied up in an open request,
- * for one store's part of an order: Map(productId → quantity).
+ * Quantity of each order line already refunded, or tied up in an open
+ * request, for one store's part of an order: Map(lineId → quantity).
+ * `lines` resolves a request item saved without a line id to its product's
+ * line.
  */
-async function claimedQuantities(orderId, storeId) {
+async function claimedQuantities(orderId, storeId, lines) {
   const refunds = await Refund.find({
     order: orderId,
     store: storeId,
@@ -134,24 +136,26 @@ async function claimedQuantities(orderId, storeId) {
   const claimed = new Map();
   for (const r of refunds) {
     for (const item of r.items) {
-      const key = String(item.product);
+      const key = item.line
+        ? String(item.line)
+        : String(lines.find((l) => sameId(idOf(l.product), item.product))?.line._id ?? "");
       claimed.set(key, (claimed.get(key) || 0) + item.quantity);
     }
   }
   return claimed;
 }
 
-/** This store's order lines merged per product: [{ product, line, purchased }]. */
-const storeLines = (order, storeId) => {
-  const byProduct = new Map();
-  for (const line of order.products || []) {
-    if (!sameId(line.store ?? line.product?.store, storeId)) continue;
-    const key = String(idOf(line.product));
-    const entry = byProduct.get(key);
-    if (entry) entry.purchased += line.count;
-    else byProduct.set(key, { product: line.product, line, purchased: line.count });
-  }
-  return [...byProduct.values()];
+/** This store's order lines: [{ product, line, purchased }], one per line. */
+const storeLines = (order, storeId) =>
+  (order.products || [])
+    .filter((line) => sameId(line.store ?? line.product?.store, storeId))
+    .map((line) => ({ product: line.product, line, purchased: line.count }));
+
+/** "T-shirt (L | Brown)" */
+const lineTitle = (product, line) => {
+  const title = product?.title ?? "Deleted product";
+  const label = (line.options || []).map((o) => o.value).join(" | ");
+  return label ? `${title} (${label})` : title;
 };
 
 const loadOrder = (orderId) =>
@@ -175,13 +179,17 @@ async function getRefundableItems(orderId, buyerId) {
 
   const result = [];
   for (const storeId of storeIds) {
-    const claimed = await claimedQuantities(order._id, storeId);
+    const lines = storeLines(order, storeId);
+    const claimed = await claimedQuantities(order._id, storeId, lines);
     const open = openRequests.find((r) => sameId(r.store, storeId));
-    const items = storeLines(order, storeId).map(({ product, line, purchased }) => {
-      const refunded = claimed.get(String(idOf(product))) || 0;
+    const items = lines.map(({ product, line, purchased }) => {
+      const refunded = claimed.get(String(line._id)) || 0;
       return {
+        lineId: line._id,
         productId: idOf(product),
         title: product?.title ?? "Deleted product",
+        options: line.options || [],
+        variant: (line.options || []).map((o) => o.value).join(" | ") || null,
         image: product?.images?.[0] ?? null,
         unitPrice: unitListedPrice(line),
         purchased,
@@ -220,7 +228,9 @@ async function getRefundableItems(orderId, buyerId) {
  * @param {string} opts.orderId
  * @param {Object} opts.buyerId
  * @param {string} [opts.storeId]  Required when the order spans several stores.
- * @param {{ productId: string, quantity: number }[]} [opts.items]  Default: everything still refundable.
+ * @param {{ lineId?: string, productId?: string, quantity: number }[]} [opts.items]
+ *   Default: everything still refundable. `lineId` (from getRefundableItems)
+ *   names an order line; `productId` works when the product has one line.
  * @param {string} opts.reason     A key of REFUND_REASONS.
  * @param {string} [opts.details]
  */
@@ -265,26 +275,36 @@ async function createRefundRequest({ orderId, buyerId, storeId, items, reason, d
   }
 
   // Resolve the requested quantities against what is still refundable.
-  const claimed = await claimedQuantities(order._id, targetStore);
   const lines = storeLines(order, targetStore);
+  const claimed = await claimedQuantities(order._id, targetStore, lines);
   const available = new Map(
-    lines.map((l) => [String(idOf(l.product)), { ...l, refundable: l.purchased - (claimed.get(String(idOf(l.product))) || 0) }]),
+    lines.map((l) => [String(l.line._id), { ...l, refundable: l.purchased - (claimed.get(String(l.line._id)) || 0) }]),
   );
 
   let wanted;
   if (Array.isArray(items) && items.length) {
     const seen = new Set();
-    wanted = items.map(({ productId, quantity }) => {
-      const key = String(productId);
-      const entry = available.get(key);
-      if (!entry) throw new RefundError(`Product ${productId} is not one of this seller's items in the order`);
-      if (seen.has(key)) throw new RefundError(`Product ${productId} is listed twice`);
+    wanted = items.map(({ lineId, productId, quantity }) => {
+      let entry;
+      if (lineId) {
+        entry = available.get(String(lineId));
+        if (!entry) throw new RefundError(`Line ${lineId} is not one of this seller's items in the order`);
+      } else {
+        const matches = [...available.values()].filter((e) => sameId(idOf(e.product), productId));
+        if (!matches.length) throw new RefundError(`Product ${productId} is not one of this seller's items in the order`);
+        if (matches.length > 1) {
+          throw new RefundError(`Product ${productId} was bought in more than one option — send lineId for each`);
+        }
+        entry = matches[0];
+      }
+      const key = String(entry.line._id);
+      if (seen.has(key)) throw new RefundError(`${lineTitle(entry.product, entry.line)} is listed twice`);
       seen.add(key);
       const qty = Number(quantity);
       if (!Number.isInteger(qty) || qty < 1) throw new RefundError("quantity must be a whole number of at least 1");
       if (qty > entry.refundable) {
         throw new RefundError(
-          `Only ${entry.refundable} of "${entry.product?.title ?? productId}" can still be refunded`,
+          `Only ${entry.refundable} of "${lineTitle(entry.product, entry.line)}" can still be refunded`,
         );
       }
       return { entry, qty };
@@ -296,7 +316,9 @@ async function createRefundRequest({ orderId, buyerId, storeId, items, reason, d
 
   const refundItems = wanted.map(({ entry, qty }) => ({
     product: idOf(entry.product),
-    title: entry.product?.title ?? "Deleted product",
+    line: entry.line._id,
+    options: entry.line.options || [],
+    title: lineTitle(entry.product, entry.line),
     quantity: qty,
     unitPrice: unitListedPrice(entry.line),
     vendorUnitPrice: unitPrice(entry.line),

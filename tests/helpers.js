@@ -97,7 +97,7 @@ const setupCart = async (userId, productId, storeId) => {
     { owner: userId },
     {
       owner: userId,
-      $push: { products: { product: productId, count: 1, price: 5000, store: storeId } },
+      $push: { products: { product: productId, count: 1, price: 5000, store: storeId, selected: true } },
       cartTotal: 5000,
     },
     { upsert: true, new: true }

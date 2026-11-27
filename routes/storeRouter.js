@@ -1552,6 +1552,14 @@ router.get("/orders/recent", authMiddleware, isSeller, getRecentOrders);
  *             name: { type: string, nullable: true }
  *             mobile: { type: string, nullable: true }
  *             email: { type: string, nullable: true }
+ *         recipient:
+ *           type: object
+ *           nullable: true
+ *           description: Who receives the order, as entered at checkout — call this number about delivery. Null for orders placed without checkout details.
+ *           properties:
+ *             name: { type: string }
+ *             phone: { type: string, nullable: true }
+ *             additionalPhone: { type: string, nullable: true }
  *         delivery:
  *           type: object
  *           properties:
@@ -1589,6 +1597,10 @@ router.get("/orders/recent", authMiddleware, isSeller, getRecentOrders);
  *                 type: string
  *                 description: '"Unknown product" if the product has since been deleted'
  *               image: { type: string, nullable: true }
+ *               variant: { type: string, nullable: true, description: "The version to pack, e.g. L | Brown" }
+ *               options:
+ *                 type: array
+ *                 items: { type: object, properties: { name: { type: string }, value: { type: string } } }
  *               quantity: { type: integer }
  *               unitPrice:
  *                 type: number
