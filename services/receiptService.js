@@ -3,6 +3,7 @@ const handlebars = require("handlebars");
 const fs = require("fs");
 const path = require("path");
 const { MakeID } = require("../Helpers/Helpers");
+const money = require("../utils/money");
 
 /**
  * Receipt Generation Service
@@ -28,11 +29,10 @@ class ReceiptService {
    * Generate payment receipt PDF
    * @param {Object} order - Order object with populated data
    * @param {Object} transaction - Transaction object
-   * @param {Object} commissionData - Commission breakdown
    * @param {Object} vatData - VAT information
    * @returns {Promise<string>} - Path to generated PDF
    */
-  async generatePaymentReceipt(order, transaction, commissionData, vatData) {
+  async generatePaymentReceipt(order, transaction, vatData) {
     try {
       const receiptData = {
         receiptNumber: transaction.transactionId,
@@ -49,19 +49,21 @@ class ReceiptService {
         },
 
         // Order items
-        items: order.products.map((item) => ({
-          name: item.product.title,
-          store: item.store.name,
-          quantity: item.count,
-          unitPrice: item.product.listedPrice,
-          totalPrice: item.product.listedPrice * item.count,
-        })),
+        // What the buyer paid per line: the price captured at checkout, not
+        // the product's price today.
+        items: order.products.map((item) => {
+          const unitPrice = item.listedPrice ?? item.product?.listedPrice ?? 0;
+          return {
+            name: item.product?.title || "Product",
+            store: item.store?.name || "",
+            quantity: item.count,
+            unitPrice,
+            totalPrice: money.multiply(unitPrice, item.count),
+          };
+        }),
 
         // Financial breakdown
-        subtotal:
-          order.paymentIntent.amount -
-          vatData.amount -
-          (order.deliveryFee || 0),
+        subtotal: money.subtract(order.paymentIntent.amount, vatData.amount, order.deliveryFee || 0),
         deliveryFee: order.deliveryFee || 0,
         vat: {
           rate: vatData.rate,
@@ -76,14 +78,6 @@ class ReceiptService {
           status: order.paymentStatus,
           transactionId: transaction.transactionId,
           paidAt: order.paymentIntent.paid_at || new Date(),
-        },
-
-        // Commission breakdown
-        commission: {
-          platformRate: commissionData.platformRate,
-          platformAmount: commissionData.platformAmount,
-          vendorAmount: commissionData.vendorAmount,
-          dispatchAmount: commissionData.dispatchAmount,
         },
 
         // Company information

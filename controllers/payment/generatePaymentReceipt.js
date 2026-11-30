@@ -14,7 +14,6 @@ const { Validate } = require("../../Helpers/Validate");
 const { ThrowError, MakeID } = require("../../Helpers/Helpers");
 const appConfig = require("../../config/appConfig");
 const { PaymentStatus } = require("../../utils/constants");
-const { calculateCommissionBreakdown } = require("../../services/commissionService");
 
 /**
  * @function generatePaymentReceipt
@@ -75,15 +74,14 @@ const generatePaymentReceipt = asyncHandler(async (req, res) => {
       });
     }
 
-    // Calculate commission breakdown
-    const commissionData = await calculateCommissionBreakdown(order);
-
     // Get VAT configuration
     const vatConfig = await VATConfig.getActiveConfig();
     const vatAmount = vatConfig
       ? vatConfig.calculateVAT(order.paymentIntent.amount)
       : 0;
-    const vendor = await User.findById(order.products[0].product.store);
+    // The store, not a user: this used to look the store id up as a User, got
+    // null, and crashed getVATResponsibility whenever VAT was configured.
+    const vendor = (await Store.findById(order.products[0]?.store).lean()) || {};
     const vatResponsibility = vatConfig
       ? vatConfig.getVATResponsibility(vendor, order.paymentIntent.amount)
       : "platform";
@@ -95,12 +93,9 @@ const generatePaymentReceipt = asyncHandler(async (req, res) => {
     };
 
     // Generate PDF receipt
-    const pdfPath = await receiptService.generatePaymentReceipt(
-      order,
-      transaction,
-      commissionData,
-      vatData,
-    );
+    // No commission data: this is the buyer's document, and the seller's
+    // price and the platform margin are not theirs to see.
+    const pdfPath = await receiptService.generatePaymentReceipt(order, transaction, vatData);
 
     // Send PDF file
     res.download(pdfPath, `receipt_${order.paymentIntent.id}.pdf`, (err) => {

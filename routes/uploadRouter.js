@@ -2,6 +2,17 @@ const express = require("express");
 const router = express.Router();
 const { generateSignature } = require("../controllers/uploadController");
 const { authMiddleware } = require("../middleware/authMiddleware");
+const rateLimit = require("express-rate-limit");
+
+// Each signature is one upload; a real session needs a handful at a time.
+const signatureLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 100,
+  keyGenerator: (req) => `user:${req.user._id}`,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, code: "rate_limited", message: "Too many uploads. Please try again later." },
+});
 
 /**
  * @swagger
@@ -18,18 +29,23 @@ const { authMiddleware } = require("../middleware/authMiddleware");
  *       ```
  *       POST /api/upload/signature
  *       { "folder": "products" }
- *       → { timestamp, signature, cloudName, apiKey, folder }
+ *       → { signature, cloudName, apiKey, uploadParams: { timestamp, folder, allowed_formats }, … }
  *       ```
  *
  *       **Step 2 — Upload straight to Cloudinary from the client**
+ *
+ *       Send **every** field of `uploadParams` exactly as returned, plus the file,
+ *       `api_key` and `signature`. Leaving one out (e.g. `allowed_formats`) makes
+ *       Cloudinary reject the signature.
  *       ```
  *       POST https://api.cloudinary.com/v1_1/<cloudName>/image/upload
  *       Content-Type: multipart/form-data
  *       file=<binary>
  *       api_key=<apiKey>
- *       timestamp=<timestamp>
  *       signature=<signature>
- *       folder=<folder>           ← must match what was signed in Step 1
+ *       timestamp=<uploadParams.timestamp>
+ *       folder=<uploadParams.folder>
+ *       allowed_formats=<uploadParams.allowed_formats>
  *       → { secure_url, public_id, … }   ← Cloudinary response
  *       ```
  *
@@ -37,69 +53,94 @@ const { authMiddleware } = require("../middleware/authMiddleware");
  *       Pass `secure_url` from the Cloudinary response as the image/document field in
  *       the relevant endpoint (e.g. `storeImage`, `images[]`, `documents.driverLicense.image`).
  *
- *       ### Valid folder names
- *       | Folder | Used for |
- *       |--------|----------|
- *       | `stores` | Store banner / logo (`storeImage`) |
- *       | `store-nin` | Store owner NIN image (`ownerNIN`) |
- *       | `products` | Product images (`images[]`) |
- *       | `categories` | Product category images (`image` on create-category / update-category, admin only) |
- *       | `dispatch-documents` | Rider documents — driver's licence, vehicle registration, NIN |
- *       | `profiles` | User profile photos (`image` in profile update) |
+ *       ### Folders
+ *       `folder` is required. Each folder accepts only some roles and file types.
  *
- *       > The folder is optional but strongly recommended so that files are
- *       > organised and the server-side Cloudinary URL validator can enforce
- *       > the correct cloud account.
+ *       | Folder | Used for | Who | Formats |
+ *       |--------|----------|-----|---------|
+ *       | `profiles` | User profile photos (`image` in profile update) | any signed-in user | jpg, jpeg, png, webp, heic |
+ *       | `stores` | Store banner / logo (`storeImage`) | any signed-in user | images |
+ *       | `store-nin` | Store owner NIN (`ownerNIN`) | any signed-in user | images, pdf |
+ *       | `products` | Product images (`images[]`) | sellers | images |
+ *       | `categories` | Category images (create-category / update-category) | admins (active role admin) | images |
+ *       | `dispatch-documents` | Rider documents — driver's licence, vehicle registration, NIN | riders | images, pdf |
+ *
+ *       Rate limited to 100 signatures per hour per user (429).
  *     tags:
  *       - Upload
  *     security:
  *       - bearerAuth: []
  *     requestBody:
- *       required: false
+ *       required: true
  *       content:
  *         application/json:
  *           schema:
  *             type: object
+ *             required: [folder]
  *             properties:
  *               folder:
  *                 type: string
  *                 description: Target Cloudinary folder (see table above)
- *                 enum: [stores, store-nin, products, dispatch-documents, profiles]
+ *                 enum: [profiles, stores, store-nin, products, categories, dispatch-documents]
  *                 example: products
  *     responses:
  *       200:
- *         description: Signature generated — use these values in the Cloudinary upload request
+ *         description: Signature generated — send every `uploadParams` field to Cloudinary with it
  *         content:
  *           application/json:
  *             schema:
  *               type: object
- *               required: [timestamp, signature, cloudName, apiKey]
+ *               required: [signature, cloudName, apiKey, uploadParams]
  *               properties:
- *                 timestamp:
- *                   type: integer
- *                   description: Unix timestamp (seconds) used to sign the request
- *                   example: 1716825600
  *                 signature:
  *                   type: string
- *                   description: HMAC-SHA256 signature to authenticate the Cloudinary upload
+ *                   description: Signature over `uploadParams`
  *                   example: "a1b2c3d4e5f6..."
  *                 cloudName:
  *                   type: string
- *                   description: Your Cloudinary cloud name
  *                   example: "my-cloud"
  *                 apiKey:
  *                   type: string
  *                   description: Cloudinary API key (public — safe to expose)
  *                   example: "123456789012345"
+ *                 uploadParams:
+ *                   type: object
+ *                   description: The signed fields. Send all of them to Cloudinary unchanged.
+ *                   properties:
+ *                     timestamp:
+ *                       type: integer
+ *                       example: 1716825600
+ *                     folder:
+ *                       type: string
+ *                       example: "products"
+ *                     allowed_formats:
+ *                       type: string
+ *                       example: "jpg,jpeg,png,webp,heic"
+ *                 timestamp:
+ *                   type: integer
+ *                   description: Same as uploadParams.timestamp
  *                 folder:
  *                   type: string
- *                   description: Echo of the requested folder (omitted if not supplied)
- *                   example: "products"
+ *                   description: Same as uploadParams.folder
+ *                 allowed_formats:
+ *                   type: string
+ *                   description: Same as uploadParams.allowed_formats
+ *                 allowedFormats:
+ *                   type: array
+ *                   items:
+ *                     type: string
+ *                   description: The accepted formats, for the client's file picker
+ *       400:
+ *         description: Missing or unknown folder
  *       401:
  *         description: Unauthorised — valid bearer token required
+ *       403:
+ *         description: Your role cannot upload to this folder
+ *       429:
+ *         description: Too many signatures requested
  *       500:
  *         description: Failed to generate signature
  */
-router.post("/signature", authMiddleware, generateSignature);
+router.post("/signature", authMiddleware, signatureLimiter, generateSignature);
 
 module.exports = router;

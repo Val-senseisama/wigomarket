@@ -1,11 +1,11 @@
 import { api } from './api'
 
 interface Signature {
-  timestamp: number
   signature: string
   cloudName: string
   apiKey: string
-  folder?: string
+  /** The signed fields — all of them must reach Cloudinary unchanged. */
+  uploadParams: Record<string, string | number>
 }
 
 /** Signed direct upload to Cloudinary (POST /api/upload/signature); returns the secure URL. */
@@ -14,9 +14,8 @@ export async function uploadImage(file: File, folder: string): Promise<string> {
   const form = new FormData()
   form.append('file', file)
   form.append('api_key', sig.apiKey)
-  form.append('timestamp', String(sig.timestamp))
   form.append('signature', sig.signature)
-  if (sig.folder) form.append('folder', sig.folder)
+  for (const [key, value] of Object.entries(sig.uploadParams)) form.append(key, String(value))
 
   const res = await fetch(`https://api.cloudinary.com/v1_1/${sig.cloudName}/image/upload`, { method: 'POST', body: form })
   const data = (await res.json().catch(() => null)) as { secure_url?: string; error?: { message?: string } } | null

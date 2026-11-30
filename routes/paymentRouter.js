@@ -3,7 +3,6 @@ const {
   initializePayment,
   verifyPayment,
   getPaymentStatus,
-  commissionHandler,
   generatePaymentReceipt,
   generateTransactionStatement,
   generateVATReport,
@@ -295,39 +294,6 @@ router.post("/verify", authMiddleware, verifyPayment);
  */
 router.get("/status/:orderId", authMiddleware, getPaymentStatus);
 
-/**
- * @swagger
- * /api/payment/commissions:
- *   get:
- *     summary: Get commission breakdown
- *     description: Get commission breakdown for stores and platform
- *     tags:
- *       - Payment
- *     security:
- *       - bearerAuth: []
- *     responses:
- *       200:
- *         description: Commission breakdown retrieved successfully
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 success:
- *                   type: boolean
- *                 data:
- *                   type: array
- *                   items:
- *                     type: object
- *                     properties:
- *                       store:
- *                         type: object
- *                       storeCommission:
- *                         type: number
- *                       gomarketCommission:
- *                         type: number
- */
-router.get("/commissions", authMiddleware, commissionHandler);
 
 // Receipt and PDF Export Routes
 

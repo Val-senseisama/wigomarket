@@ -30,7 +30,7 @@ const {
 // derived display state, not a value a client can set.
 const PRODUCT_STATUSES = ["active", "hidden"];
 const Store = require("../models/storeModel");
-const { listProducts } = require("../services/productQueryService");
+const { listProducts, buildProductFilter } = require("../services/productQueryService");
 const { withVisibleStores, isStorePublic } = require("../utils/storeVisibility");
 const { serializeProductDetail } = require("../utils/productSerializer");
 const Wishlist = require("../models/wishlistModel");
@@ -1374,165 +1374,64 @@ const getAllProducts = asyncHandler(async (req, res) => {
 
 /**
  * @function getProducts
- * @description Get products with advanced filtering, sorting, and pagination
- * @param {Object} req - Express request object
- * @param {Object} res - Express response object
- * @param {number} [req.query.page=1] - Page number
- * @param {number} [req.query.limit=20] - Items per page
- * @param {string} [req.query.category] - Category ID filter
- * @param {string} [req.query.store] - Store ID filter
- * @param {number} [req.query.minPrice] - Minimum price filter
- * @param {number} [req.query.maxPrice] - Maximum price filter
- * @param {string} [req.query.brand] - Brand filter
- * @param {string} [req.query.search] - Search term
- * @param {string} [req.query.sort=newest] - Sort option
- * @param {boolean} [req.query.inStock=true] - In stock filter
- * @returns {Object} - Paginated products with filters
+ * @deprecated Use GET /api/product/get-products — same products and card.
+ * @description Legacy storefront listing, kept for older clients. Runs on the
+ * shared listProducts query, so it applies the same rules as every other
+ * public grid: escaped search, at most 100 per page, only visible shops, and
+ * the buyer card (never the seller's price). The legacy response shape is kept.
+ *
+ * Query: page, limit, category, store, minPrice, maxPrice, brand, search,
+ * sort (newest | oldest | price_asc | price_desc | popular | rating),
+ * inStock ("false" also lists out-of-stock products).
  */
+const LEGACY_SORTS = { popular: "best_selling", rating: "top_rated" };
+
 const getProducts = asyncHandler(async (req, res) => {
-  const {
-    page = 1,
-    limit = 20,
-    category,
-    store,
-    minPrice,
-    maxPrice,
-    brand,
-    search,
-    sort = "newest",
-    inStock = true,
-  } = req.query;
+  const { store, category, sort, inStock } = req.query;
+  if (store) validateMongodbId(store);
+  if (category) validateMongodbId(category);
 
-  // Create cache key
-  const cacheKey = `products:${JSON.stringify(req.query)}`;
+  const query = {
+    ...req.query,
+    limit: req.query.limit || 20,
+    sort: LEGACY_SORTS[sort] || sort,
+    status: inStock === "false" ? "all" : "active",
+  };
+  const baseFilter = store ? { store } : {};
 
-  try {
-    // Try to get from cache first
-    const cachedData = await redisClient.get(cacheKey);
-    if (cachedData) {
-      return res.json(JSON.parse(cachedData));
-    }
+  const [{ products, pagination }, { filter }, categories] = await Promise.all([
+    listProducts({ baseFilter, query, shape: "buyer" }),
+    buildProductFilter({ baseFilter, query }),
+    Category.find({}, "name").limit(10).lean(),
+  ]);
 
-    // Build filter object. Hidden products are excluded from every public
-    // listing; sellers see their own through GET /api/product/get-products?mine=true.
-    let filters = { status: { $ne: "hidden" } };
-    if (category) {
-      validateMongodbId(category);
-      filters.category = category;
-    }
-    if (store) {
-      validateMongodbId(store);
-      filters.store = store;
-    }
-    if (minPrice || maxPrice) {
-      filters.listedPrice = {};
-      if (minPrice) filters.listedPrice.$gte = parseFloat(minPrice);
-      if (maxPrice) filters.listedPrice.$lte = parseFloat(maxPrice);
-    }
-    if (brand) filters.brand = new RegExp(brand, "i");
-    if (search) {
-      filters.$or = [
-        { title: new RegExp(search, "i") },
-        { description: new RegExp(search, "i") },
-        { brand: new RegExp(search, "i") },
-      ];
-    }
-    if (inStock === "true") filters.quantity = { $gt: 0 };
+  const [brands, priceRange] = await Promise.all([
+    Product.distinct("brand", filter),
+    Product.aggregate([
+      { $match: filter },
+      { $group: { _id: null, min: { $min: "$listedPrice" }, max: { $max: "$listedPrice" } } },
+      { $project: { _id: 0, min: 1, max: 1 } },
+    ]),
+  ]);
 
-    // Build sort object
-    const sortOptions = {};
-    switch (sort) {
-      case "price_asc":
-        sortOptions.listedPrice = 1;
-        break;
-      case "price_desc":
-        sortOptions.listedPrice = -1;
-        break;
-      case "newest":
-        sortOptions.createdAt = -1;
-        break;
-      case "oldest":
-        sortOptions.createdAt = 1;
-        break;
-      case "popular":
-        sortOptions.sold = -1;
-        break;
-      case "rating":
-        sortOptions["rating.average"] = -1;
-        break;
-      case "views":
-        sortOptions.views = -1;
-        break;
-      default:
-        sortOptions.createdAt = -1;
-    }
-
-    // Execute query with pagination
-    const skip = (parseInt(page) - 1) * parseInt(limit);
-    // Products of hidden or suspended shops are excluded from all of it.
-    filters = await withVisibleStores(filters);
-
-    const products = await Product.find(filters)
-      .populate("category", "name")
-      .populate("store", "name address mobile image")
-      .sort(sortOptions)
-      .skip(skip)
-      .limit(parseInt(limit));
-
-    const total = await Product.countDocuments(filters);
-
-    // Get filter options for response
-    const categories = await Category.find({}, "name").limit(10);
-    const brands = await Product.distinct("brand", filters);
-    const priceRange = await Product.aggregate([
-      { $match: filters },
-      {
-        $group: {
-          _id: null,
-          min: { $min: "$listedPrice" },
-          max: { $max: "$listedPrice" },
-        },
+  res.json({
+    success: true,
+    data: {
+      products,
+      pagination: {
+        currentPage: pagination.page,
+        totalPages: pagination.pages,
+        totalProducts: pagination.total,
+        hasNext: pagination.hasMore,
+        hasPrev: pagination.page > 1,
       },
-    ]);
-
-    const response = {
-      success: true,
-      data: {
-        products,
-        pagination: {
-          currentPage: parseInt(page),
-          totalPages: Math.ceil(total / parseInt(limit)),
-          totalProducts: total,
-          hasNext: page < Math.ceil(total / parseInt(limit)),
-          hasPrev: page > 1,
-        },
-        filters: {
-          categories,
-          brands: brands.filter((b) => b),
-          priceRange: priceRange[0] || { min: 0, max: 0 },
-        },
+      filters: {
+        categories,
+        brands: brands.filter(Boolean),
+        priceRange: priceRange[0] || { min: 0, max: 0 },
       },
-    };
-
-    // Cache for 1 hour
-    await redisClient.setex(cacheKey, 3600, JSON.stringify(response));
-
-    // Track search analytics
-    if (search) {
-      await redisClient.lPush(
-        "search_analytics",
-        JSON.stringify({
-          query: search,
-          timestamp: new Date(),
-          resultsCount: total,
-        }),
-      );
-    }
-
-    res.json(response);
-  } catch (error) {
-    throw new Error(error);
-  }
+    },
+  });
 });
 
 /**

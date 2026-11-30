@@ -105,6 +105,39 @@ const merge = (...fragments) => {
 };
 
 /**
+ * The Mongo filter behind a product grid, so other queries over the same set
+ * (facets, totals) apply exactly the same visibility and search rules.
+ *
+ * @param {Object} opts - baseFilter, query, includeHidden: as for listProducts
+ * @returns {Promise<{ scope: Object, filter: Object, status: string }>} `scope`
+ *   is baseFilter + visibility only; `filter` adds the query's status, search,
+ *   category, brand and price filters; `status` is the status applied.
+ */
+const buildProductFilter = async ({ baseFilter = {}, query = {}, includeHidden = false } = {}) => {
+  // A public caller never sees hidden products, or products of a hidden or
+  // suspended shop, whatever they ask for.
+  const visibility = includeHidden
+    ? {}
+    : merge({ status: { $ne: "hidden" } }, await visibleStoreProductFilter());
+
+  // No explicit status: the seller's own list shows everything, while the
+  // storefront keeps its long-standing "in stock only" default.
+  const requested = normalizeStatus(query.status);
+  const status = requested || (includeHidden ? "all" : "active");
+
+  const scope = merge(baseFilter, visibility);
+  const filter = merge(
+    scope,
+    statusFilter(status),
+    searchFilter(query.search),
+    await categoryFilter(query.category),
+    query.brand ? { brand: { $regex: escapeRegex(query.brand), $options: "i" } } : {},
+    priceFilter(query.minPrice, query.maxPrice),
+  );
+  return { scope, filter, status };
+};
+
+/**
  * List products for a grid.
  *
  * @param {Object} opts
@@ -138,26 +171,7 @@ const listProducts = async ({
   const limit = Math.min(100, Math.max(1, parseInt(query.limit, 10) || 30));
   const skip = (page - 1) * limit;
 
-  // A public caller never sees hidden products, or products of a hidden or
-  // suspended shop, whatever they ask for.
-  const visibility = includeHidden
-    ? {}
-    : merge({ status: { $ne: "hidden" } }, await visibleStoreProductFilter());
-
-  // No explicit status: the seller's own list shows everything, while the
-  // storefront keeps its long-standing "in stock only" default.
-  const requested = normalizeStatus(query.status);
-  const status = requested || (includeHidden ? "all" : "active");
-
-  const scope = merge(baseFilter, visibility);
-  const filter = merge(
-    scope,
-    statusFilter(status),
-    searchFilter(query.search),
-    await categoryFilter(query.category),
-    query.brand ? { brand: { $regex: escapeRegex(query.brand), $options: "i" } } : {},
-    priceFilter(query.minPrice, query.maxPrice),
-  );
+  const { scope, filter, status } = await buildProductFilter({ baseFilter, query, includeHidden });
 
   const countIn = (fragment) => Product.countDocuments(merge(scope, fragment));
 
@@ -204,4 +218,4 @@ const listProducts = async ({
   };
 };
 
-module.exports = { listProducts, categoryFilter, STATUS_VALUES, normalizeStatus };
+module.exports = { listProducts, buildProductFilter, categoryFilter, STATUS_VALUES, normalizeStatus };

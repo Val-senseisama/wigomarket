@@ -1812,8 +1812,13 @@ router.get("/categories", getProductCategories); // Get all product categories
  * @swagger
  * /api/product/products:
  *   get:
- *     summary: Get products with advanced filtering and pagination
- *     description: Get products with advanced filtering, sorting, and pagination
+ *     summary: Product listing (deprecated — use GET /api/product/get-products)
+ *     deprecated: true
+ *     description: >
+ *       Legacy storefront listing, kept for older clients. Runs on the same query
+ *       as GET /api/product/get-products: search and brand are matched literally,
+ *       only products of visible shops are listed, at most 100 per page, and each
+ *       product is the buyer card (no seller price).
  *     tags:
  *       - Products
  *     parameters:
@@ -1828,6 +1833,7 @@ router.get("/categories", getProductCategories); // Get all product categories
  *         schema:
  *           type: integer
  *           default: 20
+ *           maximum: 100
  *         description: Items per page
  *       - in: query
  *         name: category
@@ -1863,7 +1869,7 @@ router.get("/categories", getProductCategories); // Get all product categories
  *         name: sort
  *         schema:
  *           type: string
- *           enum: [newest, oldest, price_asc, price_desc, popular, rating, views]
+ *           enum: [newest, oldest, price_asc, price_desc, popular, rating]
  *           default: newest
  *         description: Sort option
  *       - in: query
@@ -1888,7 +1894,7 @@ router.get("/categories", getProductCategories); // Get all product categories
  *                     products:
  *                       type: array
  *                       items:
- *                         type: object
+ *                         $ref: '#/components/schemas/ProductCard'
  *                     pagination:
  *                       type: object
  *                       properties:
