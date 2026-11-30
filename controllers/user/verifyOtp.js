@@ -1,77 +1,52 @@
 const User = require("../../models/userModel");
 const Token = require("../../models/tokensModel");
 const asyncHandler = require("express-async-handler");
-const { generateToken } = require("../../config/jwt");
-const validateMongodbId = require("../../utils/validateMongodbId");
-const { generateRefreshToken } = require("../../config/refreshToken");
-const jwt = require("jsonwebtoken");
-const sendEmail = require("../../controllers/emailController");
-const crypto = require("crypto");
-const Cart = require("../../models/cartModel");
 const Validate = require("../../Helpers/Validate");
-const Order = require("../../models/orderModel");
-const Product = require("../../models/productModel");
-const Store = require("../../models/storeModel");
-const uniqid = require("uniqid");
-const { ThrowError, MakeID } = require("../../Helpers/Helpers");
-
-// Access token lifetime in milliseconds — must stay in sync with jwt.js expiresIn
-const ACCESS_TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 1 day
+const { checkCode, PURPOSE, REASON_MESSAGES } = require("../../services/otpService");
+const { startSession } = require("../../services/sessionService");
 
 /**
  * @function verifyOtp
- * @description Verifies user's email OTP and, on success, activates the account
- *              and issues auth tokens so the user is immediately logged in.
- * @param {Object} req - Express request object
- * @param {string} req.body.email - User's email address (required)
- * @param {string} req.body.code  - Verification code sent to email (required)
- * @returns {Object} - Auth payload: _id, activeRole, role, token, refreshToken, tokenExpiresAt
+ * @description Confirms the sign-up code emailed to a new account, activates
+ * it and signs the user in on this device.
+ *
+ * Five wrong codes destroy it (request a new one with
+ * POST /api/user/resend-verification).
+ *
+ * @param {string} req.body.email
+ * @param {string} req.body.code - the 6-digit code from the email
+ * @returns {Object} _id, role, activeRole, token, refreshToken, tokenExpiresAt
  */
 const verifyOtp = asyncHandler(async (req, res) => {
-  const { email, code } = req.body;
+  const email = Validate.normalizeEmail(req.body?.email);
+  const code = req.body?.code;
   if (!Validate.email(email)) {
-    ThrowError("Invalid Email");
-  }
-  if (!Validate.string(code)) {
-    ThrowError("Invalid Code");
+    return res.status(400).json({ success: false, msg: "Invalid Email", message: "Invalid Email" });
   }
 
-  const findToken = await Token.findOne({ email });
-  if (!findToken) {
-    return res.status(400).json({ msg: "Invalid or expired code", success: false });
+  const check = await checkCode(email, PURPOSE.VERIFY_EMAIL, code);
+  if (!check.ok) {
+    const message = REASON_MESSAGES[check.reason];
+    return res.status(400).json({ success: false, code: check.reason, msg: message, message });
   }
 
-  if (findToken.code !== code) {
-    return res.status(400).json({ msg: "Invalid code", success: false });
-  }
-
-  // Activate the account and fetch the updated user in one step
-  const user = await User.findOneAndUpdate(
-    { email },
-    { status: "active" },
-    { new: true, select: "_id role activeRole status" },
-  );
-
+  const user = await User.findOne({ email }).select("_id role activeRole status isBlocked passwordChangedAt");
   if (!user) {
-    return res.status(404).json({ msg: "User not found", success: false });
+    return res.status(404).json({ success: false, msg: "User not found", message: "User not found" });
+  }
+  // Only a pending account is activated: the code must not lift a block or
+  // revive a deactivated account.
+  if (user.isBlocked || !["pending", "active"].includes(user.status)) {
+    return res.status(403).json({ success: false, msg: "Account is not active", message: "Account is not active" });
   }
 
-  // Delete the used OTP token
-  await Token.findOneAndDelete({ email });
+  await Token.deleteOne({ _id: check.record._id });
+  if (user.status === "pending") {
+    await User.updateOne({ _id: user._id, status: "pending" }, { $set: { status: "active" } });
+    user.status = "active";
+  }
 
-  // Issue tokens
-  const accessToken = generateToken(user._id);
-  const refreshToken = await generateRefreshToken(user._id);
-  const tokenExpiresAt = new Date(Date.now() + ACCESS_TOKEN_TTL_MS).toISOString();
-
-  // Persist the refresh token and set it as an HTTP-only cookie (for web clients)
-  await User.findByIdAndUpdate(user._id, { refreshToken });
-  res.cookie("refreshToken", refreshToken, {
-    httpOnly: true,
-    maxAge: 3 * 24 * 60 * 60 * 1000, // 3 days
-    sameSite: "Strict",
-    secure: process.env.NODE_ENV === "production",
-  });
+  const session = await startSession(res, user, req);
 
   res.json({
     success: true,
@@ -79,9 +54,9 @@ const verifyOtp = asyncHandler(async (req, res) => {
     _id: user._id,
     role: user.role,
     activeRole: user.activeRole,
-    token: accessToken,
-    refreshToken,          // returned in body for mobile clients
-    tokenExpiresAt,
+    token: session.token,
+    refreshToken: session.refreshToken, // for mobile clients
+    tokenExpiresAt: session.tokenExpiresAt,
   });
 });
 

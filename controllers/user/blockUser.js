@@ -1,9 +1,7 @@
 const User = require("../../models/userModel");
 const Token = require("../../models/tokensModel");
 const asyncHandler = require("express-async-handler");
-const { generateToken } = require("../../config/jwt");
 const validateMongodbId = require("../../utils/validateMongodbId");
-const { generateRefreshToken } = require("../../config/refreshToken");
 const jwt = require("jsonwebtoken");
 const sendEmail = require("../../controllers/emailController");
 const crypto = require("crypto");
@@ -15,6 +13,7 @@ const Store = require("../../models/storeModel");
 const uniqid = require("uniqid");
 const { ThrowError, MakeID } = require("../../Helpers/Helpers");
 const audit = require("../../services/auditService");
+const { revokeAllSessions } = require("../../services/sessionService");
 
 /**
  * @function blockUser
@@ -38,6 +37,8 @@ const blockUser = asyncHandler(async (req, res) => {
         new: true,
       },
     );
+    // Sign the account out everywhere now, not when its tokens expire.
+    if (block) await revokeAllSessions(block._id, "account_blocked");
     audit.log({
       action: "user.blocked",
       actor: audit.actor(req),

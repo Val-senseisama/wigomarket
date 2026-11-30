@@ -23,6 +23,7 @@ const Wallet = require("../models/walletModel");
 const Transaction = require("../models/transactionModel");
 const Token = require("../models/tokensModel");
 const EmailChangeToken = require("../models/emailChangeTokenModel");
+const Session = require("../models/sessionModel");
 const DispatchProfile = require("../models/dispatchProfileModel");
 const money = require("../utils/money");
 const { STATUS, statusMatchValues } = require("../utils/orderStatus");
@@ -108,7 +109,6 @@ const anonymiseAccount = async (user) => {
     $unset: {
       mobile: 1,
       firebaseUid: 1,
-      refreshToken: 1,
       pendingEmail: 1,
       address: 1,
       residentialAddress: 1,
@@ -130,6 +130,8 @@ const anonymiseAccount = async (user) => {
   await Promise.all([
     Token.deleteMany({ email: { $in: [originalEmail, user.pendingEmail].filter(Boolean) } }),
     EmailChangeToken.deleteMany({ user: userId }),
+    // Every device is signed out at once.
+    Session.deleteMany({ user: userId }),
     // Balance is zero (findBlockers), so closing it strands nothing.
     Wallet.updateOne({ user: userId }, { $set: { status: "closed" } }),
     store && Store.updateOne({ _id: store._id }, { $set: { status: "suspended" } }),

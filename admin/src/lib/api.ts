@@ -47,8 +47,18 @@ async function refreshAccessToken(): Promise<boolean> {
         body: JSON.stringify({ refreshToken: session.refreshToken }),
       })
       if (!res.ok) return false
-      const data = (await res.json()) as { token: string; tokenExpiresAt: string }
-      saveSession({ ...session, token: data.token, tokenExpiresAt: data.tokenExpiresAt })
+      const data = (await res.json()) as {
+        token: string
+        tokenExpiresAt: string
+        refreshToken: string | null
+      }
+      // The refresh token rotates on every refresh; null means a concurrent
+      // refresh already rotated it, so keep the one we have.
+      saveSession({
+        token: data.token,
+        tokenExpiresAt: data.tokenExpiresAt,
+        refreshToken: data.refreshToken ?? session.refreshToken,
+      })
       return true
     } catch {
       return false

@@ -49,6 +49,12 @@
             return inputString;
         }
     },
+    /**
+     * Canonical form of an email address: trimmed and lowercased. Every
+     * account email is stored this way, so lookups must normalise first.
+     * Non-strings come back unchanged for Validate.email to reject.
+     */
+    normalizeEmail: (email) => (typeof email === 'string' ? email.trim().toLowerCase() : email),
  };
 
  // Support both styles:

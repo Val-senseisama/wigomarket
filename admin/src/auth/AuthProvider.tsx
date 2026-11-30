@@ -78,7 +78,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(async () => {
     try {
-      await api('/api/user/logout')
+      // Revokes this device's session server-side.
+      await api('/api/user/logout', {
+        method: 'POST',
+        body: { refreshToken: loadSession()?.refreshToken ?? '' },
+      })
     } catch {
       // Clearing the local session is what matters.
     }

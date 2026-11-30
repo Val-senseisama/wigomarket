@@ -1,7 +1,7 @@
 const User = require("../models/userModel");
-const jwt = require("jsonwebtoken");
 const asyncHandler = require("express-async-handler");
 const Store = require("../models/storeModel");
+const { verifyAccessToken, isSessionLive } = require("../services/sessionService");
 
 /**
  * Every failure path here sets an explicit status before throwing. The global
@@ -26,20 +26,30 @@ const authMiddleware = asyncHandler(async (req, res, next) => {
 
   let decoded;
   try {
-    decoded = jwt.verify(token, process.env.JWT_SECRET);
+    // Also rejects refresh tokens and pre-session tokens (no typ/sid).
+    decoded = verifyAccessToken(token);
   } catch (error) {
-    // Scoped to jwt.verify alone. This catch previously wrapped the account
-    // checks below too, so a blocked or deactivated user was told their token
-    // had expired and would loop through login forever.
+    // Scoped to token verification alone. This catch previously wrapped the
+    // account checks below too, so a blocked or deactivated user was told their
+    // token had expired and would loop through login forever.
     res.status(401);
     throw new Error(`Not Authorised token expired please login again`);
   }
 
-  const user = await User.findById(decoded?.id).select("-password -refreshToken");
+  const [user, live] = await Promise.all([
+    User.findById(decoded.id).select(User.SECRET_FIELDS_EXCLUSION),
+    isSessionLive(decoded.sid, decoded.id),
+  ]);
 
   if (!user) {
     res.status(401);
     throw new Error("User not found");
+  }
+
+  // Signed out, revoked from another device, or ended by a password reset.
+  if (!live) {
+    res.status(401);
+    throw new Error("Session ended, please login again");
   }
 
   // Changing or resetting the password signs out every other session.
@@ -62,6 +72,7 @@ const authMiddleware = asyncHandler(async (req, res, next) => {
 
   // Add user info to request
   req.user = user;
+  req.sessionId = decoded.sid;
   req.userId = user._id;
   req.userRoles = user.role;
   req.activeRole = user.activeRole;
@@ -86,16 +97,21 @@ const optionalAuthMiddleware = asyncHandler(async (req, res, next) => {
   if (!token) return next();
 
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    const user = await User.findById(decoded?.id).select("-password -refreshToken");
+    const decoded = verifyAccessToken(token);
+    const [user, live] = await Promise.all([
+      User.findById(decoded.id).select(User.SECRET_FIELDS_EXCLUSION),
+      isSessionLive(decoded.sid, decoded.id),
+    ]);
 
     if (
       user &&
+      live &&
       !user.isBlocked &&
       user.status === "active" &&
       !user.issuedBeforePasswordChange(decoded.iat)
     ) {
       req.user = user;
+      req.sessionId = decoded.sid;
       req.userId = user._id;
       req.userRoles = user.role;
       req.activeRole = user.activeRole;

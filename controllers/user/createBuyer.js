@@ -1,138 +1,33 @@
-const User = require("../../models/userModel");
-const Token = require("../../models/tokensModel");
 const asyncHandler = require("express-async-handler");
-const { generateToken } = require("../../config/jwt");
-const validateMongodbId = require("../../utils/validateMongodbId");
-const { generateRefreshToken } = require("../../config/refreshToken");
-const jwt = require("jsonwebtoken");
-const sendEmail = require("../../controllers/emailController");
-const crypto = require("crypto");
-const Cart = require("../../models/cartModel");
-const Validate = require("../../Helpers/Validate");
-const Order = require("../../models/orderModel");
-const Product = require("../../models/productModel");
-const Store = require("../../models/storeModel");
-const uniqid = require("uniqid");
-const { ThrowError, MakeID } = require("../../Helpers/Helpers");
-const { welcome, verificationCodeTemplate } = require("../../templates/Emails");
-const audit = require("../../services/auditService");
+const { registerAccount } = require("./signup");
 
 /**
  * @function createBuyer
- * @description Creates a new buyer account with email verification
- * @param {Object} req - Express request object containing user data
- * @param {Object} res - Express response object
- * @param {string} req.body.email - User's email address (required)
- * @param {string} req.body.mobile - User's mobile number (required)
- * @param {string} req.body.password - User's password (required)
- * @param {string} req.body.fullName - User's full name (optional)
- * @param {string} req.body.residentialAddress - User's residential address (optional)
- * @param {string} req.body.city - User's city (optional)
- * @param {string} req.body.state - User's state (optional)
- * @returns {Object} - New user data or error message
- * @throws {Error} - Throws error if validation fails or user already exists
+ * @description Creates a pending buyer account and emails a verification code
+ * (confirm with POST /api/user/verify).
+ * @param {string} req.body.email - required
+ * @param {string} req.body.mobile - required
+ * @param {string} req.body.password - required, at least 6 characters
+ * @param {string} [req.body.fullName]
+ * @param {string} [req.body.residentialAddress]
+ * @param {string} [req.body.city]
+ * @param {string} [req.body.state]
  */
-const createBuyer = asyncHandler(async (req, res) => {
-  console.log(req.body);
-  const email = req.body.email;
-  let number = req.body.mobile;
-  const password = req.body.password;
-  const fullName = req.body.fullName;
-  const residentialAddress = req.body.residentialAddress;
-  const city = req.body.city;
-  const state = req.body.state;
-
-  // Validate required fields
-  if (!Validate.email(email)) {
-    ThrowError("Invalid Email");
-  }
-
-  if (!Validate.string(number)) {
-    ThrowError("Invalid Mobile Number");
-  }
-
-  if (!Validate.string(password)) {
-    ThrowError("Invalid Password");
-  }
-
-  number = Validate.formatPhone(number);
-  const findUser = await User.findOne({ email: email }, { firstname: 1 });
-  const mobileUser = await User.findOne({ mobile: number }, { firstname: 1 });
-  const welcomeMessage = welcome();
-
-  if (!findUser && !mobileUser) {
-    const newUser = {
-      email,
-      mobile: number,
-      password,
-      fullName: fullName || "",
-      residentialAddress: residentialAddress || "",
-      city: city || "",
-      state: state || "",
-      role: ["buyer"], // Buyer role
-      activeRole: "buyer",
-    };
-
-    const code = MakeID(6);
-    const token = {
-      email,
-      code,
-    };
-
-    try {
-      // Create new user
-      const createUser = await User.create(newUser);
-      const createCode = await Token.create(token);
-
-      const data1 = {
-        to: email,
-        text: `Welcome to WigoMarket!`,
-        subject: "Welcome to WigoMarket - Let's Shop!",
-        htm: welcomeMessage,
-      };
-
-      const data2 = {
-        to: email,
-        text: ``,
-        subject: "Account Verification - WigoMarket",
-        htm: verificationCodeTemplate(fullName || "User", code),
-      };
-
-      sendEmail(data1, true);
-      sendEmail(data2, true);
-
-      audit.log({
-        action: "user.created",
-        actor: { email, ip: req.ip },
-        resource: { type: "user", id: createUser._id },
-        metadata: { role: newUser.role },
-      });
-
-      res.status(201).json({
-        success: true,
-        message:
-          "Account created successfully. Please check your email for your verification code.",
-        data: {
-          user: {
-            _id: createUser._id,
-            email: createUser.email,
-            mobile: createUser.mobile,
-            fullName: createUser.fullName,
-            role: createUser.role,
-            activeRole: createUser.activeRole,
-            status: createUser.status,
-          },
-        },
-      });
-    } catch (error) {
-      throw new Error(error);
-    }
-  } else {
-    return res.status(400).json({
-      msg: "User already exists",
-      success: false,
-    });
-  }
-});
+const createBuyer = asyncHandler(async (req, res) =>
+  registerAccount(req, res, {
+    fields: { role: ["buyer"], activeRole: "buyer" },
+    welcomeSubject: "Welcome to WigoMarket - Let's Shop!",
+    message: "Account created successfully. Please check your email for your verification code.",
+    present: (user) => ({
+      _id: user._id,
+      email: user.email,
+      mobile: user.mobile,
+      fullName: user.fullName,
+      role: user.role,
+      activeRole: user.activeRole,
+      status: user.status,
+    }),
+  }),
+);
 
 module.exports = createBuyer;

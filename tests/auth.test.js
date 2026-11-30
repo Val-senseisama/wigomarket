@@ -46,7 +46,7 @@ describe("Auth - Register (POST /api/user/register)", () => {
       password: "SecurePass123!",
     });
 
-    expect(res.status).toBe(500);
+    expect(res.status).toBe(400);
   });
 
   it("rejects invalid email format", async () => {
@@ -56,7 +56,7 @@ describe("Auth - Register (POST /api/user/register)", () => {
       password: "SecurePass123!",
     });
 
-    expect(res.status).toBe(500);
+    expect(res.status).toBe(400);
   });
 });
 

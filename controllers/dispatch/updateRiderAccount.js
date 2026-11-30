@@ -4,7 +4,7 @@ const Validate = require("../../Helpers/Validate");
 const audit = require("../../services/auditService");
 const { invalidateDispatchProfile } = require("../../utils/dispatchProfileCache");
 const { serializeNextOfKin } = require("../../utils/nextOfKin");
-const issueSession = require("../../utils/issueSession");
+const { startSession, revokeAllSessions } = require("../../services/sessionService");
 
 /**
  * @function updateRiderAccount
@@ -158,7 +158,8 @@ const updateRiderAccount = asyncHandler(async (req, res) => {
     await invalidateDispatchProfile(_id);
 
     // The password change retired every existing token, the caller's included.
-    const session = await issueSession(res, user);
+    await revokeAllSessions(_id, "password_changed");
+    const session = await startSession(res, user, req);
 
     return res.json({
       success: true,

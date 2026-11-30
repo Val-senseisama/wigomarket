@@ -1,9 +1,7 @@
 const User = require("../../models/userModel");
 const Token = require("../../models/tokensModel");
 const asyncHandler = require("express-async-handler");
-const { generateToken } = require("../../config/jwt");
 const validateMongodbId = require("../../utils/validateMongodbId");
-const { generateRefreshToken } = require("../../config/refreshToken");
 const jwt = require("jsonwebtoken");
 const sendEmail = require("../../controllers/emailController");
 const crypto = require("crypto");

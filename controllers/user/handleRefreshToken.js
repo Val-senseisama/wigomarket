@@ -1,74 +1,35 @@
-const User = require("../../models/userModel");
-const Token = require("../../models/tokensModel");
 const asyncHandler = require("express-async-handler");
-const { generateToken } = require("../../config/jwt");
-const validateMongodbId = require("../../utils/validateMongodbId");
-const { generateRefreshToken } = require("../../config/refreshToken");
-const jwt = require("jsonwebtoken");
-const sendEmail = require("../../controllers/emailController");
-const crypto = require("crypto");
-const Cart = require("../../models/cartModel");
-const Validate = require("../../Helpers/Validate");
-const Order = require("../../models/orderModel");
-const Product = require("../../models/productModel");
-const Store = require("../../models/storeModel");
-const uniqid = require("uniqid");
-const { ThrowError, MakeID } = require("../../Helpers/Helpers");
-
-// Access token lifetime in milliseconds — must stay in sync with jwt.js expiresIn
-const ACCESS_TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 1 day
+const { rotateSession, SessionError } = require("../../services/sessionService");
 
 /**
  * @function handleRefreshToken
- * @description Issues a new access token given a valid refresh token.
- *              Accepts the refresh token from:
- *                1. HTTP-only cookie ("refreshToken") — web clients
- *                2. Request body field "refreshToken"  — mobile clients
- * @param {Object} req - Express request object
- * @param {Object} res - Express response object
- * @returns {Object} - { token, tokenExpiresAt }
+ * @description Exchanges a refresh token for a new access token AND a new
+ * refresh token. The one sent is retired: store the returned refreshToken.
+ *
+ * The token is read from the body first (mobile, and the admin portal), then
+ * the HTTP-only cookie (web).
+ *
+ * `refreshToken` is null when this request duplicated a refresh that had just
+ * rotated the same token (two tabs or retries in flight together) — keep the
+ * newer token you already have. Re-using a retired token after that grace
+ * window signs the device out.
  */
 const handleRefreshToken = asyncHandler(async (req, res) => {
-  // Accept from cookie (web) or request body (mobile)
-  const refreshToken = req.cookies?.refreshToken || req.body?.refreshToken;
-
-  if (!refreshToken) {
-    return res.status(401).json({
-      success: false,
-      message: "Refresh token is required",
-    });
-  }
-
-  const user = await User.findOne({ refreshToken });
-  if (!user) {
-    return res.status(403).json({
-      success: false,
-      message: "Invalid or revoked refresh token",
-    });
-  }
+  const refreshToken = req.body?.refreshToken || req.cookies?.refreshToken;
 
   try {
-    const decoded = jwt.verify(refreshToken, process.env.JWT_SECRET);
-    if (user._id.toString() !== decoded.id) {
-      return res.status(403).json({
-        success: false,
-        message: "Refresh token mismatch",
-      });
-    }
-
-    const accessToken = generateToken(user._id);
-    const tokenExpiresAt = new Date(Date.now() + ACCESS_TOKEN_TTL_MS).toISOString();
-
+    const result = await rotateSession(refreshToken, req, res);
     res.json({
       success: true,
-      token: accessToken,
-      tokenExpiresAt,
+      token: result.token,
+      refreshToken: result.refreshToken,
+      tokenExpiresAt: result.tokenExpiresAt,
     });
-  } catch {
-    return res.status(403).json({
-      success: false,
-      message: "Refresh token is invalid or expired",
-    });
+  } catch (error) {
+    if (error instanceof SessionError) {
+      return res.status(error.statusCode).json({ success: false, code: error.code, message: error.message });
+    }
+    throw error;
   }
 });
 

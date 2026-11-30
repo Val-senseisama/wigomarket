@@ -1,10 +1,8 @@
 const WebSocket = require("ws");
-const jwt = require("jsonwebtoken");
-const User = require("../models/userModel");
 const Store = require("../models/storeModel");
 const { createRedisConnection } = require("../config/redisClient");
 const { CHANNEL, onLocalEvent } = require("../services/storeOrderEvents");
-const { closeRevokedSockets, startRevalidation } = require("./sessionRevalidation");
+const { closeRevokedSockets, startRevalidation, authenticateSocket } = require("./sessionRevalidation");
 
 const HEARTBEAT_MS = 30_000;
 
@@ -54,17 +52,15 @@ class StoreOrdersWebSocketServer {
       });
 
       try {
-        const token = this.extractToken(req);
-        if (!token) return ws.close(1008, "Authentication required");
-
-        const decoded = jwt.verify(token, process.env.JWT_SECRET);
-        const user = await User.findById(decoded.id).select("_id role fullName passwordChangedAt");
-        if (!user) return ws.close(1008, "User not found");
-        if (user.issuedBeforePasswordChange(decoded.iat)) {
-          return ws.close(1008, "Password was changed, please login again");
+        let auth;
+        try {
+          auth = await authenticateSocket(this.extractToken(req), "fullName");
+        } catch (err) {
+          return ws.close(1008, err.message);
         }
+        const { user } = auth;
         if (!(user.role || []).includes("seller")) return ws.close(1008, "Sellers only");
-        ws.session = { userId: user._id, iat: decoded.iat };
+        ws.session = auth.session;
 
         const store = await Store.findOne({ owner: user._id }).select("_id").lean();
         if (!store) return ws.close(1008, "No store found for this account");

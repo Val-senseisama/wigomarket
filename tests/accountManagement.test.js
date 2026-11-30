@@ -6,7 +6,6 @@ jest.mock("resend", () => ({
 }));
 
 const request = require("supertest");
-const jwt = require("jsonwebtoken");
 const app = require("../app");
 const sendEmail = require("../controllers/emailController");
 const User = require("../models/userModel");
@@ -16,7 +15,8 @@ const Order = require("../models/orderModel");
 const Wallet = require("../models/walletModel");
 const Store = require("../models/storeModel");
 const Product = require("../models/productModel");
-const { createTestUser, createTestSeller, createTestProduct } = require("./helpers");
+const Session = require("../models/sessionModel");
+const { createTestUser, createTestSeller, createTestProduct, makeToken } = require("./helpers");
 
 const SECRETS = ["password", "refreshToken", "passwordRefreshToken", "passwordResetToken"];
 
@@ -34,10 +34,7 @@ const orderFor = (buyerId, product, orderStatus) =>
 // A token issued a minute ago. JWT iat has one-second resolution and a token
 // from the same second as a password change is still accepted, so tests of
 // sign-out need a token that is clearly older.
-const olderToken = (userId) =>
-  jwt.sign({ id: userId, iat: Math.floor(Date.now() / 1000) - 60 }, process.env.JWT_SECRET, {
-    expiresIn: "1d",
-  });
+const olderToken = (userId) => makeToken(userId, { iat: Math.floor(Date.now() / 1000) - 60 });
 
 const getMe = (token) => request(app).get("/api/user/me").set("Authorization", `Bearer ${token}`);
 
@@ -48,7 +45,6 @@ describe("PUT /api/user/edit-user", () => {
     const { user, token } = await createTestUser({
       firstname: "Ada",
       lastname: "Obi",
-      refreshToken: "rt-secret",
     });
 
     const res = await request(app)
@@ -292,7 +288,7 @@ describe("DELETE /api/user/me", () => {
   });
 
   it("anonymises the account, frees email/mobile and ends every session", async () => {
-    const { user, token, rawPassword } = await createTestUser({ refreshToken: "rt" });
+    const { user, token, rawPassword } = await createTestUser();
 
     const res = await del(token, { password: rawPassword, reason: "bye" });
     expect(res.status).toBe(200);
@@ -302,12 +298,12 @@ describe("DELETE /api/user/me", () => {
     expect(fresh.deletedAt).toBeTruthy();
     expect(fresh.email).not.toBe(user.email);
     expect(fresh.mobile).toBeUndefined();
-    expect(fresh.refreshToken).toBeUndefined();
     expect(fresh.fullName).toBe("Deleted user");
+    expect(await Session.countDocuments({ user: user._id })).toBe(0);
 
     // The old token no longer works.
     const me = await request(app).get("/api/user/me").set("Authorization", `Bearer ${token}`);
-    expect(me.status).toBe(403);
+    expect(me.status).toBe(401);
 
     // The old password does not log in, and the email/mobile can be reused.
     const login = await request(app).post("/api/user/login").send({ email: user.email, password: rawPassword });
@@ -377,9 +373,11 @@ describe("PUT /api/user/update-password", () => {
     request(app).put("/api/user/update-password").set("Authorization", `Bearer ${token}`).send(body);
 
   it("changes the password and returns a new token pair but no secrets", async () => {
-    const { user, rawPassword } = await createTestUser({ refreshToken: "old-rt" });
-    const token = olderToken(user._id);
-    const otherDevice = olderToken(user._id);
+    const { user, rawPassword } = await createTestUser();
+    const otherLogin = await request(app).post("/api/user/login").send({ email: user.email, password: rawPassword });
+    const oldRefresh = otherLogin.body.refreshToken;
+    const token = await olderToken(user._id);
+    const otherDevice = await olderToken(user._id);
 
     const res = await put(token, { currentPassword: rawPassword, newPassword: "BrandNew123!" });
     expect(res.status).toBe(200);
@@ -396,11 +394,10 @@ describe("PUT /api/user/update-password", () => {
 
     const fresh = await User.findById(user._id);
     expect(await fresh.isPasswordMatched("BrandNew123!")).toBe(true);
-    expect(fresh.refreshToken).toBe(res.body.refreshToken);
     expect(fresh.passwordChangedAt).toBeTruthy();
 
     // Other sessions can no longer refresh; the caller's new token can.
-    const stale = await request(app).post("/api/user/refresh").send({ refreshToken: "old-rt" });
+    const stale = await request(app).post("/api/user/refresh").send({ refreshToken: oldRefresh });
     expect(stale.status).toBe(403);
     const current = await request(app).post("/api/user/refresh").send({ refreshToken: res.body.refreshToken });
     expect(current.status).toBe(200);
@@ -433,14 +430,16 @@ describe("PUT /api/user/update-password", () => {
 });
 
 describe("Sign-out on password change", () => {
-  it("reset-password signs out older access tokens and clears the refresh token", async () => {
+  it("reset-password signs out every session", async () => {
     const crypto = require("crypto");
-    const { user } = await createTestUser({ refreshToken: "old-rt" });
-    const token = olderToken(user._id);
+    const { user, rawPassword } = await createTestUser();
+    const login = await request(app).post("/api/user/login").send({ email: user.email, password: rawPassword });
+    const token = await olderToken(user._id);
 
     const resetSession = "nonce";
     await Token.create({
       email: user.email,
+      purpose: "reset_password",
       code: "used",
       verified: true,
       sessionHash: crypto.createHash("sha256").update(resetSession).digest("hex"),
@@ -452,14 +451,16 @@ describe("Sign-out on password change", () => {
     expect(res.status).toBe(200);
 
     expect((await getMe(token)).status).toBe(401);
+    expect((await getMe(login.body.token)).status).toBe(401);
+    const refresh = await request(app).post("/api/user/refresh").send({ refreshToken: login.body.refreshToken });
+    expect(refresh.status).toBe(403);
     const fresh = await User.findById(user._id).lean();
-    expect(fresh.refreshToken).toBeUndefined();
     expect(fresh.passwordChangedAt).toBeTruthy();
   });
 
   it("leaves no same-second window: a token from the second of the change is retired", async () => {
     const { user, rawPassword } = await createTestUser();
-    const sameSecond = jwt.sign({ id: user._id }, process.env.JWT_SECRET, { expiresIn: "1d" });
+    const sameSecond = await makeToken(user._id);
 
     const res = await request(app)
       .put("/api/user/update-password")
@@ -473,7 +474,7 @@ describe("Sign-out on password change", () => {
 
   it("unrelated saves do not sign anyone out", async () => {
     const { user } = await createTestUser();
-    const token = olderToken(user._id);
+    const token = await olderToken(user._id);
     const doc = await User.findById(user._id);
     doc.nickname = "changed";
     await doc.save();
@@ -484,7 +485,7 @@ describe("Sign-out on password change", () => {
 
   it("a rider changing their password gets a new token pair", async () => {
     const { user, rawPassword } = await createTestUser({ role: ["dispatch"], activeRole: "dispatch" });
-    const token = olderToken(user._id);
+    const token = await olderToken(user._id);
 
     const res = await request(app)
       .put("/api/delivery-agent/account")

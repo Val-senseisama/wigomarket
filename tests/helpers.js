@@ -1,4 +1,6 @@
-const jwt = require("jsonwebtoken");
+const crypto = require("crypto");
+const Session = require("../models/sessionModel");
+const { signAccessToken } = require("../services/sessionService");
 const bcrypt = require("bcrypt");
 const mongoose = require("mongoose");
 const User = require("../models/userModel");
@@ -7,8 +9,19 @@ const Product = require("../models/productModel");
 const Category = require("../models/categoryModel");
 const Cart = require("../models/cartModel");
 
-const makeToken = (userId) =>
-  jwt.sign({ id: userId }, process.env.JWT_SECRET, { expiresIn: "1d" });
+/**
+ * An access token for a new live session of this user, like a real sign-in.
+ * @param {*} userId
+ * @param {{ iat?: number }} [opts] - issued-at in seconds (for tokens that must look old)
+ */
+const makeToken = async (userId, { iat } = {}) => {
+  const session = await Session.create({
+    user: userId,
+    tokenHash: crypto.randomBytes(16).toString("hex"),
+    expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+  });
+  return signAccessToken(userId, session._id, iat).token;
+};
 
 /**
  * Create a test user and return the user + auth token.
@@ -34,7 +47,7 @@ const createTestUser = async (overrides = {}) => {
     ...overrides,
   });
 
-  return { user, token: makeToken(user._id), rawPassword };
+  return { user, token: await makeToken(user._id), rawPassword };
 };
 
 /**

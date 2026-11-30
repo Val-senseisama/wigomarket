@@ -2,76 +2,51 @@ const Token = require("../../models/tokensModel");
 const asyncHandler = require("express-async-handler");
 const crypto = require("crypto");
 const Validate = require("../../Helpers/Validate");
-
-const FIFTEEN_MINUTES = 15 * 60 * 1000;
+const { checkCode, PURPOSE, REASON_MESSAGES } = require("../../services/otpService");
 
 /**
  * @function verifyResetToken
- * @description Step 2 of 3 — verifies the 6-digit OTP from the user's email.
+ * @description Step 2 of 3 — checks the 6-digit reset code from the email.
  *
- *   Security properties:
- *   - The hashed OTP is cleared immediately after first use (no replay).
- *   - A one-time `resetSession` nonce is generated with crypto.randomBytes (CSPRNG),
- *     only its SHA-256 hash is stored. The plaintext nonce is returned to the caller.
- *   - Step 3 (resetPassword) requires this nonce in the request body, binding the
- *     password update to the exact client that completed step 2.
+ *   - Five wrong codes destroy it (services/otpService).
+ *   - On success the code is cleared (no replay) and a one-time `resetSession`
+ *     nonce is returned; only its SHA-256 is stored. Step 3
+ *     (PUT /api/user/reset-password) requires it, binding the password change
+ *     to the client that passed this step.
  *
- * @param {string} req.body.email - The email the OTP was sent to
- * @param {string} req.body.code  - The 6-digit OTP from the email
- * @returns {{ resetSession: string }} - One-time session token for step 3
+ * @param {string} req.body.email - The email the code was sent to
+ * @param {string} req.body.code  - The 6-digit code
+ * @returns {{ resetSession: string }}
  */
 const verifyResetToken = asyncHandler(async (req, res) => {
-  const { email, code } = req.body;
+  const email = Validate.normalizeEmail(req.body?.email);
+  const { code } = req.body || {};
 
   if (!Validate.email(email)) {
     return res.status(400).json({ success: false, message: "Invalid email" });
   }
 
-  if (!code || !/^\d{6}$/.test(code)) {
-    return res.status(400).json({
-      success: false,
-      message: "code must be a 6-digit number",
-    });
+  if (!/^\d{6}$/.test(String(code ?? "").trim())) {
+    return res.status(400).json({ success: false, message: "code must be a 6-digit number" });
   }
 
-  const hashedCode = crypto.createHash("sha256").update(code).digest("hex");
-
-  const tokenRecord = await Token.findOne({ email, code: hashedCode });
-
-  if (!tokenRecord) {
-    return res.status(400).json({
-      success: false,
-      message: "Invalid or expired code. Please request a new one.",
-    });
+  const check = await checkCode(email, PURPOSE.RESET_PASSWORD, code);
+  if (!check.ok) {
+    return res.status(400).json({ success: false, code: check.reason, message: REASON_MESSAGES[check.reason] });
   }
 
-  // Belt-and-suspenders expiry check (MongoDB TTL also removes it)
-  if (Date.now() - new Date(tokenRecord.createdAt).getTime() > FIFTEEN_MINUTES) {
-    await Token.deleteOne({ email });
-    return res.status(400).json({
-      success: false,
-      message: "Code has expired. Please request a new one.",
-    });
-  }
-
-  // Generate a proof-of-possession nonce — binds step 3 to this exact client.
-  // Store only the hash; return the plaintext so only this client can use it.
   const resetSession = crypto.randomBytes(32).toString("hex");
-  const sessionHash  = crypto.createHash("sha256").update(resetSession).digest("hex");
+  const sessionHash = crypto.createHash("sha256").update(resetSession).digest("hex");
 
-  await Token.findOneAndUpdate(
-    { email },
-    {
-      verified: true,
-      code: "",             // prevent OTP replay
-      sessionHash,          // stored hash of the proof-of-possession nonce
-    },
+  await Token.updateOne(
+    { _id: check.record._id },
+    { $set: { verified: true, code: "", sessionHash } }, // clearing the code prevents replay
   );
 
   res.status(200).json({
     success: true,
     message: "Code verified. You may now reset your password.",
-    resetSession,           // caller must send this back in step 3
+    resetSession, // caller must send this back in step 3
   });
 });
 

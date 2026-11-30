@@ -289,7 +289,7 @@ describe("/ws/orders", () => {
     const seller = await makeSeller();
     const { user: rider } = await createTestUser();
     const orders = await connect(`/ws/orders?token=${seller.token}`);
-    const location = await connect(`/ws/location?token=${makeToken(rider._id)}`);
+    const location = await connect(`/ws/location?token=${await makeToken(rider._id)}`);
 
     // Nothing revoked yet: both stay open.
     expect(await ordersWs.revalidate()).toBe(0);
@@ -314,7 +314,7 @@ describe("/ws/orders", () => {
 
   it("keeps /ws/location working alongside it, and refuses unknown paths", async () => {
     const { user } = await createTestUser();
-    const location = await connect(`/ws/location?token=${makeToken(user._id)}`);
+    const location = await connect(`/ws/location?token=${await makeToken(user._id)}`);
     expect(location.messages[0]).toMatchObject({ type: "connection" });
     location.ws.close();
 

@@ -36,6 +36,9 @@ var userSchema = new mongoose.Schema(
       type: String,
       required: true,
       unique: true,
+      // Canonical form; lookups normalise with Validate.normalizeEmail.
+      trim: true,
+      lowercase: true,
     },
     mobile: {
       type: String,
@@ -149,9 +152,6 @@ var userSchema = new mongoose.Schema(
       type: Array,
       default: [],
     },
-    refreshToken: {
-      type: String,
-    },
     nickname: {
       type: String,
     },
@@ -240,7 +240,7 @@ var userSchema = new mongoose.Schema(
 // JWT iat has one-second resolution, so the stamp is the start of the *next*
 // second: every token issued up to and including the second of the change is
 // retired, with no same-second window. Tokens handed back by the change itself
-// are signed with iat = the stamp (utils/issueSession).
+// are signed with iat = the stamp (sessionService.accessIat).
 userSchema.pre(`save`, async function () {
   if (!this.isModified("password") || !this.password) return;
   const salt = await bcrypt.genSalt(10);
@@ -264,15 +264,6 @@ userSchema.methods.issuedBeforePasswordChange = function (iat) {
   return iat < Math.floor(this.passwordChangedAt.getTime() / 1000);
 };
 
-userSchema.methods.createPasswordResetToken = async function () {
-  const resetToken = crypto.randomBytes(32).toString("hex");
-  this.passwordResetToken = crypto
-    .createHash("sha256")
-    .update(resetToken)
-    .digest("hex");
-  this.passwordResetExpires = Date.now() + 30 * 60 * 1000; // 10 mins
-  return resetToken;
-};
 //Export the model
 const User = mongoose.model("User", userSchema);
 User.SECRET_FIELDS = SECRET_FIELDS;

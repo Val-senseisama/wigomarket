@@ -33,6 +33,9 @@ const {
 } = require("../controllers/user");
 const { authMiddleware, isAdmin } = require("../middleware/authMiddleware");
 const { setCartSelection } = require("../controllers/user/cartHandlers");
+const resendVerification = require("../controllers/user/resendVerification");
+const { listMySessions, revokeMySession, revokeOtherSessions } = require("../controllers/user/sessions");
+const { loginLimiter, codeCheckLimiter, codeSendLimiter } = require("../middleware/authRateLimits");
 const rateLimit = require("express-rate-limit");
 const router = express.Router();
 
@@ -83,14 +86,15 @@ const emailChangeLimiter = rateLimit({
  *                 description: User's mobile number
  *               password:
  *                 type: string
- *                 description: User's password
+ *                 minLength: 6
+ *                 description: User's password (min 6 characters)
  *               role:
  *                 type: string
  *                 description: User's role
  *                 enum: [seller, buyer, dispatch, admin]
  *     responses:
- *       200:
- *         description: New user information
+ *       201:
+ *         description: Account created (pending until the emailed code is confirmed with POST /api/user/verify)
  *         content:
  *           application/json:
  *             schema:
@@ -349,10 +353,6 @@ router.post("/register/buyer", createBuyer);
  *                             `pending` — account is awaiting email verification.
  *                             Changes to `active` after POST /api/user/verify succeeds.
  *                           example: "pending"
- *                     verificationCode:
- *                       type: string
- *                       description: "Returned for testing only — not present in production builds"
- *                       example: "A1B2C3"
  *       400:
  *         description: Validation error, missing required field, or duplicate email / mobile
  *         content:
@@ -529,10 +529,6 @@ router.post("/register/seller", createSeller);
  *                         modeOfTransport:
  *                           type: string
  *                           example: "motorcycle"
- *                     verificationCode:
- *                       type: string
- *                       description: "Returned for testing only — not present in production builds"
- *                       example: "A1B2C3"
  *       400:
  *         description: Validation error, missing required field, or duplicate email / mobile
  *         content:
@@ -555,10 +551,13 @@ router.post("/register/delivery", createDeliveryAgent);
  *   post:
  *     summary: "Step 1 — Request password reset: sends a 6-digit OTP to the email"
  *     description: >
- *       Generates a 6-digit numeric OTP, stores a hashed copy (15-minute TTL),
- *       and emails it to the user. Always returns 200 with a generic message so that
- *       the existence of an account cannot be inferred from the response.
+ *       Generates a 6-digit numeric OTP, stores a hashed copy (15-minute TTL,
+ *       5 attempts), and emails it to the user. Any earlier code for the address
+ *       stops working. At most one code per minute per address; a request inside
+ *       that minute sends nothing. Always returns 200 with a generic message so
+ *       that the existence of an account cannot be inferred from the response.
  *       Proceed to POST /api/user/verify-reset-token once the user has the code.
+ *       Rate limited to 5 requests per hour per email (429).
  *     tags:
  *       - Auth
  *     requestBody:
@@ -594,8 +593,10 @@ router.post("/register/delivery", createDeliveryAgent);
  *                   example: "15 minutes"
  *       400:
  *         description: Invalid email format
+ *       429:
+ *         description: Too many codes requested for this email
  */
-router.post("/forgot-password-token", forgotPasswordToken);
+router.post("/forgot-password-token", codeSendLimiter, forgotPasswordToken);
 /**
  * @swagger
  * /api/user/verify-reset-token:
@@ -650,9 +651,13 @@ router.post("/forgot-password-token", forgotPasswordToken);
  *                     Expires with the 15-minute reset window.
  *                   example: "a3f1c8e2b9d4..."
  *       400:
- *         description: Code is invalid, wrong format, or expired
+ *         description: >
+ *           Code is invalid, wrong format, or expired. `code` is `invalid`, `expired`
+ *           or `too_many_attempts` (5 wrong codes destroy it — request a new one).
+ *       429:
+ *         description: Too many attempts for this email (20 per hour)
  */
-router.post("/verify-reset-token", verifyResetToken);
+router.post("/verify-reset-token", codeCheckLimiter, verifyResetToken);
 /**
  * @swagger
  * /api/user/reset-password:
@@ -721,12 +726,19 @@ router.put("/reset-password", resetPassword);
  *   post:
  *     summary: Log in and receive auth tokens
  *     description: >
- *       Authenticates the user with email and password. Returns an access token
- *       (valid 1 day) and a refresh token (valid 3 days). The refresh token is
- *       also set as an HTTP-only cookie for web clients. Mobile clients should
- *       store the `refreshToken` from the response body securely (e.g. device
- *       keychain / secure storage) and use it to call POST /api/user/refresh
- *       when the access token expires.
+ *       Authenticates the user with email (case-insensitive) and password and
+ *       starts a session for this device. Returns an access token (valid 1 day)
+ *       and a refresh token (valid 30 days, extended on every refresh). The
+ *       refresh token is also set as an HTTP-only cookie (path /api/user) for web
+ *       clients. Mobile clients should store the `refreshToken` from the
+ *       response body securely (e.g. device keychain / secure storage) and use it
+ *       to call POST /api/user/refresh when the access token expires.
+ *
+ *       Only active accounts can sign in. An account that has not verified its
+ *       email gets 403 with `code: "email_unverified"`; send the user to the
+ *       verification screen and offer POST /api/user/resend-verification.
+ *
+ *       Failed attempts are rate limited to 10 per 15 minutes per email (429).
  *     tags:
  *       - Auth
  *     requestBody:
@@ -782,11 +794,12 @@ router.put("/reset-password", resetPassword);
  *                 refreshToken:
  *                   type: string
  *                   description: >
- *                     Refresh token used to obtain a new access token without re-logging in.
- *                     Valid for 3 days. Also set as an HTTP-only cookie for web clients.
- *                     Mobile clients must store this securely and send it in the body of
- *                     POST /api/user/refresh.
- *                   example: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+ *                     Opaque refresh token used to obtain a new access token without
+ *                     re-logging in. Valid for 30 days from its last use. It changes on
+ *                     every POST /api/user/refresh — always store the newest one. Also set
+ *                     as an HTTP-only cookie for web clients. Mobile clients must store
+ *                     this securely and send it in the body of POST /api/user/refresh.
+ *                   example: "Qm9vdHN0cmFwLXJlZnJlc2gtdG9rZW4tZXhhbXBsZQ"
  *                 tokenExpiresAt:
  *                   type: string
  *                   format: date-time
@@ -800,9 +813,13 @@ router.put("/reset-password", resetPassword);
  *       401:
  *         description: Incorrect credentials
  *       403:
- *         description: Account is blocked
+ *         description: >
+ *           Account cannot sign in. `code` is `email_unverified` (verify the email
+ *           first), `account_blocked`, or `account_inactive`.
+ *       429:
+ *         description: Too many failed attempts for this email
  */
-router.post("/login", loginUser);
+router.post("/login", loginLimiter, loginUser);
 /**
  * @swagger
  * /api/user/all-users:
@@ -905,11 +922,19 @@ router.get("/status-users", authMiddleware, isAdmin, getUsersByStatus);
  * @swagger
  * /api/user/refresh:
  *   post:
- *     summary: Get a new access token using a refresh token
+ *     summary: Exchange a refresh token for a new access token and refresh token
  *     description: >
- *       Issues a new access token given a valid refresh token.
- *       Web clients send the token via HTTP-only cookie (automatic).
- *       Mobile clients send it in the request body as `refreshToken`.
+ *       Issues a new access token AND a new refresh token. The refresh token sent
+ *       is retired — store the `refreshToken` returned (web clients get it as the
+ *       HTTP-only cookie automatically).
+ *
+ *       The token is read from the body (`refreshToken`) first, then the cookie.
+ *
+ *       If two refreshes with the same token race (two tabs, a retry), the second
+ *       one within 30 seconds gets an access token with `refreshToken: null` —
+ *       keep the newer refresh token you already have. Re-using a retired refresh
+ *       token after that window is treated as theft: the device's session is
+ *       revoked (403 `refresh_token_reused`) and the user must sign in again.
  *     tags:
  *       - Auth
  *     requestBody:
@@ -921,10 +946,10 @@ router.get("/status-users", authMiddleware, isAdmin, getUsersByStatus);
  *             properties:
  *               refreshToken:
  *                 type: string
- *                 description: The refresh token received at login or email verification
+ *                 description: The latest refresh token received (login, verification or a previous refresh)
  *     responses:
  *       200:
- *         description: New access token issued
+ *         description: New tokens issued
  *         content:
  *           application/json:
  *             schema:
@@ -936,6 +961,12 @@ router.get("/status-users", authMiddleware, isAdmin, getUsersByStatus);
  *                 token:
  *                   type: string
  *                   description: New JWT access token (valid for 1 day)
+ *                 refreshToken:
+ *                   type: string
+ *                   nullable: true
+ *                   description: >
+ *                     The new refresh token; replaces the one sent. `null` when this
+ *                     request duplicated a refresh that had just rotated the same token.
  *                 tokenExpiresAt:
  *                   type: string
  *                   format: date-time
@@ -944,26 +975,209 @@ router.get("/status-users", authMiddleware, isAdmin, getUsersByStatus);
  *       401:
  *         description: No refresh token provided
  *       403:
- *         description: Invalid, expired, or revoked refresh token
+ *         description: >
+ *           Refresh refused. `code` is `invalid_refresh_token` (unknown, expired or
+ *           signed out), `refresh_token_reused`, `account_blocked` or `account_inactive`.
  */
 router.post("/refresh", handleRefreshToken);
 /**
  * @swagger
  * /api/user/logout:
+ *   post:
+ *     summary: Sign this device out
+ *     description: >
+ *       Revokes this device's session: its refresh token and its access token stop
+ *       working immediately. The session is identified by the refresh token (body,
+ *       then cookie) or, if none is sent, by the Bearer access token. Always 204.
+ *     tags:
+ *       - Auth
+ *     requestBody:
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               refreshToken:
+ *                 type: string
+ *                 description: Mobile clients send their refresh token here
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       204:
+ *         description: Signed out
  *   get:
- *     summary: Logout user by clearing refresh token cookie and updating user's refresh token
- *     description: Logout user by clearing refresh token cookie and updating user's refresh token
+ *     summary: Sign this device out (deprecated — use POST)
+ *     deprecated: true
+ *     tags:
+ *       - Auth
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       204:
+ *         description: Signed out
+ */
+router.post("/logout", logoutUser);
+router.get("/logout", logoutUser); // deprecated alias of POST
+/**
+ * @swagger
+ * /api/user/resend-verification:
+ *   post:
+ *     summary: Email a new sign-up verification code
+ *     description: >
+ *       For an account that has not verified its email yet (login answers 403
+ *       `email_unverified`). Emails a fresh 6-digit code; the previous code stops
+ *       working. Codes expire after 15 minutes and allow 5 attempts. At most one
+ *       code per minute per address. Always 200 with the same message, whether or
+ *       not the account exists or is already verified.
+ *       Rate limited to 5 requests per hour per email (429).
+ *     tags:
+ *       - Auth
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [email]
+ *             properties:
+ *               email:
+ *                 type: string
+ *                 format: email
+ *                 example: "user@example.com"
+ *     responses:
+ *       200:
+ *         description: Code sent if the account is awaiting verification
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 message:
+ *                   type: string
+ *                   example: "If that account is waiting for verification, a new code has been sent."
+ *       400:
+ *         description: Invalid email
+ *       429:
+ *         description: Too many codes requested for this email
+ */
+router.post("/resend-verification", codeSendLimiter, resendVerification);
+/**
+ * @swagger
+ * /api/user/sessions:
+ *   get:
+ *     summary: List my signed-in devices
+ *     description: >
+ *       The caller's live sessions, most recently used first. `current` marks the
+ *       session making this request. `lastUsedAt` moves on every token refresh.
  *     tags:
  *       - Auth
  *     security:
  *       - bearerAuth: []
  *     responses:
  *       200:
- *         description: Successful logout
- *       400:
- *         description: Invalid refresh token
+ *         description: Sessions
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 data:
+ *                   type: array
+ *                   items:
+ *                     type: object
+ *                     properties:
+ *                       _id:
+ *                         type: string
+ *                         example: "6650a1b2c3d4e5f6a7b8c9d0"
+ *                       userAgent:
+ *                         type: string
+ *                         nullable: true
+ *                         example: "WigoMarket/2.1 (Android 14)"
+ *                       ip:
+ *                         type: string
+ *                         nullable: true
+ *                       createdAt:
+ *                         type: string
+ *                         format: date-time
+ *                       lastUsedAt:
+ *                         type: string
+ *                         format: date-time
+ *                       expiresAt:
+ *                         type: string
+ *                         format: date-time
+ *                       current:
+ *                         type: boolean
+ *                         example: true
+ *       401:
+ *         description: Not authenticated
+ *   delete:
+ *     summary: Sign out every other device
+ *     description: Revokes all of the caller's sessions except the one making this request.
+ *     tags:
+ *       - Auth
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Other devices signed out
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 message:
+ *                   type: string
+ *                   example: "Other devices signed out"
+ *                 data:
+ *                   type: object
+ *                   properties:
+ *                     revoked:
+ *                       type: integer
+ *                       example: 2
+ *       401:
+ *         description: Not authenticated
  */
-router.get("/logout", logoutUser);
+router.get("/sessions", authMiddleware, listMySessions);
+router.delete("/sessions", authMiddleware, revokeOtherSessions);
+/**
+ * @swagger
+ * /api/user/sessions/{sessionId}:
+ *   delete:
+ *     summary: Sign one device out
+ *     description: >
+ *       Revokes one of the caller's sessions (an `_id` from GET /api/user/sessions).
+ *       Revoking the current session works like logout.
+ *     tags:
+ *       - Auth
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: sessionId
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Device signed out
+ *       400:
+ *         description: Invalid session id
+ *       401:
+ *         description: Not authenticated
+ *       404:
+ *         description: No live session with that id on this account
+ */
+router.delete("/sessions/:sessionId", authMiddleware, revokeMySession);
+
 /**
  * @swagger
  * components:
@@ -1969,6 +2183,10 @@ router.patch("/cart/selection", authMiddleware, setCartSelection);
  *       authenticate during the post-registration onboarding steps (e.g. wallet
  *       creation). The refresh token is also set as an HTTP-only cookie for
  *       web clients.
+ *
+ *       Codes expire after 15 minutes; 5 wrong codes destroy it. Request a new one
+ *       with POST /api/user/resend-verification. Rate limited to 20 checks per hour
+ *       per email (429).
  *     tags:
  *       - Auth
  *     requestBody:
@@ -1988,8 +2206,8 @@ router.patch("/cart/selection", authMiddleware, setCartSelection);
  *                 example: "user@example.com"
  *               code:
  *                 type: string
- *                 description: The verification code sent to the email inbox
- *                 example: "A1B2C3"
+ *                 description: The 6-digit verification code sent to the email inbox
+ *                 example: "482913"
  *     responses:
  *       200:
  *         description: Email verified — account is active and user is logged in
@@ -2025,10 +2243,12 @@ router.patch("/cart/selection", authMiddleware, setCartSelection);
  *                 refreshToken:
  *                   type: string
  *                   description: >
- *                     Refresh token used to silently renew the access token. Valid for 3 days.
- *                     Also set as an HTTP-only cookie for web clients. Mobile clients must store
- *                     this securely and send it in the body of POST /api/user/refresh.
- *                   example: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+ *                     Opaque refresh token used to silently renew the access token. Valid for
+ *                     30 days from its last use; it changes on every POST /api/user/refresh, so
+ *                     always store the newest one. Also set as an HTTP-only cookie for web
+ *                     clients. Mobile clients must store this securely and send it in the body
+ *                     of POST /api/user/refresh.
+ *                   example: "Qm9vdHN0cmFwLXJlZnJlc2gtdG9rZW4tZXhhbXBsZQ"
  *                 tokenExpiresAt:
  *                   type: string
  *                   format: date-time
@@ -2038,7 +2258,9 @@ router.patch("/cart/selection", authMiddleware, setCartSelection);
  *                     (recommended: call POST /api/user/refresh ~60 seconds before expiry).
  *                   example: "2026-05-28T12:00:00.000Z"
  *       400:
- *         description: Code is invalid, does not match, or has already been used
+ *         description: >
+ *           Code rejected. `code` is `invalid` (wrong, expired or already used),
+ *           `expired`, or `too_many_attempts` (the code was destroyed — request a new one).
  *         content:
  *           application/json:
  *             schema:
@@ -2047,9 +2269,15 @@ router.patch("/cart/selection", authMiddleware, setCartSelection);
  *                 success:
  *                   type: boolean
  *                   example: false
+ *                 code:
+ *                   type: string
+ *                   enum: [invalid, expired, too_many_attempts]
  *                 msg:
  *                   type: string
- *                   example: "Invalid code"
+ *                   example: "Invalid or expired code"
+ *                 message:
+ *                   type: string
+ *                   example: "Invalid or expired code"
  *       404:
  *         description: No pending account found for this email
  *         content:
@@ -2063,8 +2291,12 @@ router.patch("/cart/selection", authMiddleware, setCartSelection);
  *                 msg:
  *                   type: string
  *                   example: "User not found"
+ *       403:
+ *         description: The account is blocked or deactivated
+ *       429:
+ *         description: Too many attempts for this email
  */
-router.post("/verify", verifyOtp);
+router.post("/verify", codeCheckLimiter, verifyOtp);
 
 /**
  * @swagger
@@ -2153,7 +2385,14 @@ router.put("/change-role", authMiddleware, changeActiveRole);
  * /api/user/google-auth:
  *   post:
  *     summary: Authenticate with Google using Firebase ID token
- *     description: Authenticate user with Google using Firebase ID token verification
+ *     description: >
+ *       Signs in (or signs up as a buyer) with a Firebase ID token from Google
+ *       sign-in and starts a session for this device, like POST /api/user/login.
+ *       The token's email must be verified by Firebase (403 `email_unverified`
+ *       otherwise). An existing active account with the same email is linked to
+ *       the Google account. An account still awaiting email verification is
+ *       activated as a fresh Google buyer account: its password, roles and
+ *       profile are discarded, since nobody had proved they own the address.
  *     tags:
  *       - Auth
  *     requestBody:
@@ -2212,6 +2451,12 @@ router.put("/change-role", authMiddleware, changeActiveRole);
  *                     token:
  *                       type: string
  *                       example: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+ *                     refreshToken:
+ *                       type: string
+ *                       description: Same as POST /api/user/login — store it for POST /api/user/refresh.
+ *                     tokenExpiresAt:
+ *                       type: string
+ *                       format: date-time
  *                     isGoogleAuth:
  *                       type: boolean
  *                       example: true
@@ -2242,7 +2487,9 @@ router.put("/change-role", authMiddleware, changeActiveRole);
  *                   type: string
  *                   example: "Invalid Google ID token"
  *       403:
- *         description: User account is blocked
+ *         description: >
+ *           `code` is `email_unverified` (the Google email is not verified),
+ *           `account_blocked`, or `account_inactive`.
  *         content:
  *           application/json:
  *             schema:
@@ -2251,25 +2498,12 @@ router.put("/change-role", authMiddleware, changeActiveRole);
  *                 success:
  *                   type: boolean
  *                   example: false
+ *                 code:
+ *                   type: string
+ *                   example: "account_blocked"
  *                 message:
  *                   type: string
  *                   example: "User account is blocked"
- *       500:
- *         description: Google authentication failed
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 success:
- *                   type: boolean
- *                   example: false
- *                 message:
- *                   type: string
- *                   example: "Google authentication failed"
- *                 error:
- *                   type: string
- *                   example: "Error details"
  */
 router.post("/google-auth", googleAuth);
 

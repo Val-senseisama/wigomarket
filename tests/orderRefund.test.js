@@ -498,10 +498,10 @@ describe("cancellation", () => {
 describe("HTTP endpoints", () => {
   it("runs buyer request → seller reject → buyer escalate → admin approve over the API", async () => {
     const ctx = await paidOrder();
-    const buyerToken = makeToken(ctx.buyer._id);
-    const sellerToken = makeToken(ctx.a.user._id);
+    const buyerToken = await makeToken(ctx.buyer._id);
+    const sellerToken = await makeToken(ctx.a.user._id);
     const { user: adminUser } = await createTestUser({ role: ["admin"], activeRole: "admin" });
-    const adminToken = makeToken(adminUser._id);
+    const adminToken = await makeToken(adminUser._id);
     mockRefund.mockResolvedValue(flwSuccess());
 
     const refundable = await request(app)
@@ -529,7 +529,7 @@ describe("HTTP endpoints", () => {
     // The other seller cannot see or answer it.
     const otherSeller = await request(app)
       .post(`/api/store/refund-requests/${id}/approve`)
-      .set("Authorization", `Bearer ${makeToken(ctx.b.user._id)}`);
+      .set("Authorization", `Bearer ${await makeToken(ctx.b.user._id)}`);
     expect(otherSeller.status).toBe(404);
 
     const rejected = await request(app)
@@ -568,7 +568,7 @@ describe("HTTP endpoints", () => {
     const ctx = await paidOrder();
     const res = await request(app)
       .post(`/api/order/${ctx.order._id}/refund-requests`)
-      .set("Authorization", `Bearer ${makeToken(ctx.buyer._id)}`)
+      .set("Authorization", `Bearer ${await makeToken(ctx.buyer._id)}`)
       .send({ reason: "because" });
     expect(res.status).toBe(400);
     expect(res.body.message).toMatch(/Invalid reason/);

@@ -1,8 +1,6 @@
 const WebSocket = require('ws');
-const jwt = require('jsonwebtoken');
-const User = require('../models/userModel');
 const { createRedisConnection } = require('../config/redisClient');
-const { closeRevokedSockets, startRevalidation } = require('./sessionRevalidation');
+const { closeRevokedSockets, startRevalidation, authenticateSocket } = require('./sessionRevalidation');
 
 class LocationWebSocketServer {
   // Served at /ws/location. noServer mode: app.js routes HTTP upgrades by path
@@ -34,26 +32,15 @@ class LocationWebSocketServer {
     this.wss.on('connection', async (ws, req) => {
       try {
         // Authenticate WebSocket connection
-        const token = this.extractTokenFromRequest(req);
-        if (!token) {
-          ws.close(1008, 'Authentication required');
+        let auth;
+        try {
+          auth = await authenticateSocket(this.extractTokenFromRequest(req), 'fullName');
+        } catch (err) {
+          ws.close(1008, err.message);
           return;
         }
-
-        const decoded = jwt.verify(token, process.env.JWT_SECRET);
-        const user = await User.findById(decoded.id).select('_id role fullName passwordChangedAt');
-        
-        if (!user) {
-          ws.close(1008, 'User not found');
-          return;
-        }
-
-        if (user.issuedBeforePasswordChange(decoded.iat)) {
-          ws.close(1008, 'Password was changed, please login again');
-          return;
-        }
-
-        ws.session = { userId: user._id, iat: decoded.iat };
+        const { user } = auth;
+        ws.session = auth.session;
 
         // Store client with user info
         this.clients.set(ws, {

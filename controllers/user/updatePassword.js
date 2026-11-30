@@ -2,7 +2,7 @@ const User = require("../../models/userModel");
 const asyncHandler = require("express-async-handler");
 const Validate = require("../../Helpers/Validate");
 const audit = require("../../services/auditService");
-const issueSession = require("../../utils/issueSession");
+const { startSession, revokeAllSessions } = require("../../services/sessionService");
 
 /**
  * @function updatePassword
@@ -10,10 +10,8 @@ const issueSession = require("../../utils/issueSession");
  * password is required: a bearer token alone may be a stolen or
  * left-signed-in session.
  *
- * Every session is signed out: saving the password stamps passwordChangedAt,
- * which authMiddleware uses to refuse older access tokens, and the stored
- * refresh token is replaced. The caller gets a new token pair and stays
- * signed in.
+ * Every session is signed out, on every device. The caller gets a new
+ * session (token pair) and stays signed in.
  *
  * Google accounts without a password are pointed at the forgot-password flow,
  * which sets one by email.
@@ -63,8 +61,9 @@ const updatePassword = asyncHandler(async (req, res) => {
   user.password = newPassword;
   await user.save();
 
-  // Issued after the save so they are not older than passwordChangedAt
-  const session = await issueSession(res, user);
+  // Every session ends, this one included; the caller gets a new one.
+  await revokeAllSessions(user._id, "password_changed");
+  const session = await startSession(res, user, req);
 
   audit.log({
     action: "user.password_changed",

@@ -3,6 +3,7 @@ const asyncHandler = require("express-async-handler");
 const Validate = require("../../Helpers/Validate");
 const audit = require("../../services/auditService");
 const { findBlockers, anonymiseAccount } = require("../../services/accountDeletionService");
+const { clearRefreshCookie } = require("../../services/sessionService");
 
 /**
  * Re-authenticate the caller before an irreversible action. A bearer token
@@ -80,7 +81,7 @@ const deleteMyAccount = asyncHandler(async (req, res) => {
     },
   });
 
-  res.clearCookie("refreshToken", { httpOnly: true, secure: true });
+  clearRefreshCookie(res);
   res.json({ success: true, message: "Your account has been deleted" });
 });
 

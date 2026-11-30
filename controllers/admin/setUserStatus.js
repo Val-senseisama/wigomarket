@@ -1,6 +1,7 @@
 const asyncHandler = require("express-async-handler");
 const User = require("../../models/userModel");
 const audit = require("../../services/auditService");
+const { revokeAllSessions } = require("../../services/sessionService");
 const validateMongodbId = require("../../utils/validateMongodbId");
 
 const VALID_STATUSES = ["active", "pending", "blocked"];
@@ -44,6 +45,9 @@ const setUserStatus = asyncHandler(async (req, res) => {
     { status, isBlocked: status === "blocked" },
     { new: true },
   ).select("status isBlocked email");
+
+  // Any status but active ends every session at once.
+  if (status !== "active") await revokeAllSessions(updated._id, `status_${status}`);
 
   audit.log({
     action: "admin.user.status_changed",

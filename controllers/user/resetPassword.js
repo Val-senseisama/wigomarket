@@ -4,6 +4,8 @@ const asyncHandler = require("express-async-handler");
 const crypto = require("crypto");
 const Validate = require("../../Helpers/Validate");
 const audit = require("../../services/auditService");
+const { PURPOSE } = require("../../services/otpService");
+const { revokeAllSessions, clearRefreshCookie } = require("../../services/sessionService");
 
 const FIFTEEN_MINUTES = 15 * 60 * 1000;
 
@@ -22,7 +24,8 @@ const FIFTEEN_MINUTES = 15 * 60 * 1000;
  * @param {string} req.body.resetSession - The nonce returned by step 2
  */
 const resetPassword = asyncHandler(async (req, res) => {
-  const { email, password, resetSession } = req.body;
+  const { password, resetSession } = req.body || {};
+  const email = Validate.normalizeEmail(req.body?.email);
 
   if (!Validate.email(email)) {
     return res.status(400).json({ success: false, message: "Invalid email" });
@@ -48,6 +51,7 @@ const resetPassword = asyncHandler(async (req, res) => {
   // where two concurrent requests could both read verified:true before either deletes it
   const tokenRecord = await Token.findOneAndDelete({
     email,
+    purpose: PURPOSE.RESET_PASSWORD,
     verified: true,
     sessionHash,
   });
@@ -73,11 +77,12 @@ const resetPassword = asyncHandler(async (req, res) => {
   }
 
   // Assign directly — userModel pre-save hook bcrypt-hashes it and stamps
-  // passwordChangedAt, which retires every access token issued before now.
-  // Dropping the refresh token stops old sessions from minting new ones.
+  // passwordChangedAt. Every session is then revoked: whoever forgot (or
+  // stole) the old password is signed out on every device.
   user.password = password;
-  user.refreshToken = undefined;
   await user.save();
+  await revokeAllSessions(user._id, "password_reset");
+  clearRefreshCookie(res);
 
   audit.log({
     action: "user.password_reset_success",
