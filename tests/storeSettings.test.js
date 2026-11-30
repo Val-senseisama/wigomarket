@@ -80,7 +80,7 @@ describe("PUT /api/store/my-store", () => {
 
     const fresh = await Store.findById(store._id).lean();
     expect(fresh.ownerNIN).toBe(store.ownerNIN);
-    expect(fresh.balance).toBe(0);
+    expect(fresh.balance).toBeUndefined(); // not a store field; never settable
     expect(fresh.status).toBe("pending");
   });
 });

@@ -1965,8 +1965,12 @@ router.get("/nearby", getNearbySellers);
  * @swagger
  * /api/store/bank-details:
  *   post:
- *     summary: Update store's bank details and create subaccount
- *     description: Update store's bank details and create subaccount
+ *     summary: Set the store's bank account
+ *     description: >
+ *       Records the store's bank account after the payment provider confirms it
+ *       exists. The stored `accountName` is the one the bank returns. Seller
+ *       payouts go to the wallet's bank accounts (POST /api/wallet/bank-account);
+ *       this is the store's account on record.
  *     tags:
  *       - Stores
  *     security:
@@ -1980,17 +1984,22 @@ router.get("/nearby", getNearbySellers);
  *             required:
  *               - bankName
  *               - accountNumber
- *               - accountName
  *               - bankCode
  *             properties:
  *               bankName:
  *                 type: string
+ *                 example: "GTBank"
  *               accountNumber:
  *                 type: string
+ *                 pattern: '^\d{10}$'
+ *                 example: "0123456789"
  *               accountName:
  *                 type: string
+ *                 description: Ignored — the bank's own account name is stored
  *               bankCode:
  *                 type: string
+ *                 pattern: '^\d{3,6}$'
+ *                 example: "058"
  *     responses:
  *       200:
  *         description: Updated store information with bank details
@@ -2022,10 +2031,10 @@ router.get("/nearby", getNearbySellers);
  *                       type: string
  *                     bankName:
  *                       type: string
- *                 subAccountDetails:
- *                   type: object
  *       400:
- *         description: Validation fails, store not found, or bank details update fails
+ *         description: Invalid bank name, account number or bank code, or the bank could not confirm the account
+ *       404:
+ *         description: The seller has no store
  */
 router.post("/bank-details", authMiddleware, isSeller, updateBankDetails);
 /**

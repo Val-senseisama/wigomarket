@@ -166,6 +166,7 @@ function serializeStoreSettings(store, now = new Date()) {
 const PRIVATE_STORE_FIELDS = [
   "ownerNIN",
   "bankDetails",
+  // Removed fields, still hidden on stores saved before their removal.
   "subAccountDetails",
   "balance",
   "history",

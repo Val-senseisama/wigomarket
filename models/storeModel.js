@@ -117,40 +117,14 @@ var storeSchema = new mongoose.Schema(
       type: [{ type: String, enum: ["delivery", "pickup"] }],
       default: ["delivery", "pickup"],
     },
-    balance: {
-      type: Number,
-      default: 0,
-    },
-    history: [
-      {
-        product: {
-          type: mongoose.Schema.Types.ObjectId,
-          ref: "Product",
-        },
-        count: Number,
-        profit: Number,
-        created: Date,
-      },
-    ],
+    // Strings: NUBANs and bank codes have leading zeros ("0123456789", "044").
+    // Owner-only (utils/storeSettings PRIVATE_STORE_FIELDS). Seller payouts go
+    // to the wallet's bank accounts; this is the store's account on record.
     bankDetails: {
-      accountName: {
-        type: String,
-      },
-      bankCode: {
-        type: Number,
-        length: 3,
-      },
-      bankName: {
-        type: String,
-      },
-      accountNumber: {
-        type: Number,
-        length: 10,
-      },
-    },
-    subAccountDetails: {
-      type: Object,
-      default: {},
+      accountName: { type: String },
+      bankCode: { type: String, match: /^\d{3,6}$/ },
+      bankName: { type: String },
+      accountNumber: { type: String, match: /^\d{10}$/ },
     },
   },
   {
