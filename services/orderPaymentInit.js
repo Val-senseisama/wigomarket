@@ -40,6 +40,12 @@ async function startOrderPayment({ order, buyer, actor }) {
   if (order.orderStatus === "cancelled") {
     throw new PaymentStartError(400, "This order was cancelled");
   }
+  // Past this the order is about to expire and give its stock back; a
+  // checkout opened now could be paid for an order that no longer exists.
+  const { paymentStartDeadline } = require("./orderExpiryService");
+  if (order.createdAt && Date.now() > paymentStartDeadline(order).getTime()) {
+    throw new PaymentStartError(400, "This order has expired. Please place it again.");
+  }
 
   const provider = payments.getProvider();
   const orderId = String(order._id);

@@ -25,6 +25,8 @@ const { STATUS, normalizeStatus } = require("../utils/orderStatus");
 const { findVariant, variantLabel } = require("../utils/productVariants");
 const { estimateForOrder } = require("../utils/deliveryEstimate");
 const { PaymentStatus, DeliveryMethod, DeliveryStatus } = require("../utils/constants");
+const { ROLE } = require("../utils/orderStatus");
+const { cancelUnpaidOrder, unpaidExpiresAt, OrderCancelError } = require("./orderExpiryService");
 
 class BuyerOrderError extends Error {
   constructor(statusCode, message, code) {
@@ -51,6 +53,14 @@ const canPay = (order) =>
   payMethodOf(order) === "online" &&
   !isPaid(order) &&
   normalizeStatus(order.orderStatus) === STATUS.PENDING;
+
+/**
+ * The buyer may cancel until the seller confirms — unless it is paid online:
+ * that money is with the seller, so it comes back through a refund request.
+ */
+const canCancel = (order) =>
+  normalizeStatus(order.orderStatus) === STATUS.PENDING &&
+  (payMethodOf(order) === "cash" || !isPaid(order));
 
 /** When the delivery was completed, or null. */
 const deliveredAtOf = (order) => {
@@ -177,6 +187,9 @@ const serializeWith = (order, ctx) => {
     paymentStatus: order.paymentStatus,
     isPaid: isPaid(order),
     canPay: canPay(order),
+    // Unpaid online orders are cancelled at this time if still unpaid.
+    payBy: canPay(order) ? unpaidExpiresAt(order) : null,
+    canCancel: canCancel(order),
     expectedDelivery: finished ? null : estimateForOrder(order),
     deliveredAt: deliveredAtOf(order),
     customer: order.customer?.firstName
@@ -445,7 +458,66 @@ const respondToDelivery = async ({ orderId, userId, received, note, actorContext
   };
 };
 
+/**
+ * The buyer cancels their order (POST /api/order/:id/cancel). Its stock goes
+ * back on the shelf. A paid online order cannot be cancelled here — 409
+ * `paid_use_refund`, request a refund instead.
+ */
+const cancelOrder = async ({ orderId, userId, reason, actorContext }) => {
+  const order = await loadOwnOrder(orderId, userId);
+  const status = normalizeStatus(order.orderStatus);
+  if (status === STATUS.CANCELLED) throw new BuyerOrderError(409, "This order is already cancelled", "already_cancelled");
+  if (status !== STATUS.PENDING) {
+    throw new BuyerOrderError(409, "The seller has already accepted this order, so it can no longer be cancelled", "already_accepted");
+  }
+  if (payMethodOf(order) === "online" && isPaid(order)) {
+    throw new BuyerOrderError(
+      409,
+      "This order is paid. Request a refund instead (POST /api/order/:id/refund-requests).",
+      "paid_use_refund",
+    );
+  }
+
+  const user = await User.findById(userId).select("email role activeRole").lean();
+  const actor = {
+    userId,
+    email: user?.email,
+    role: user?.activeRole || "buyer",
+    ...(actorContext || {}),
+  };
+
+  let outcome;
+  try {
+    outcome = await cancelUnpaidOrder({
+      orderId: order._id,
+      role: ROLE.BUYER,
+      actor,
+      reason: typeof reason === "string" && reason.trim() ? reason.trim().slice(0, 500) : "cancelled_by_buyer",
+      match: { orderedBy: userId },
+    });
+  } catch (err) {
+    if (err instanceof OrderCancelError) throw new BuyerOrderError(err.statusCode, err.message, err.code);
+    if (err?.name === "SettlementError") {
+      throw new BuyerOrderError(409, "There is a problem with this order's payment. Our team has been alerted.", "payment_problem");
+    }
+    throw err;
+  }
+
+  const fresh = await Order.findById(order._id).lean();
+  if (outcome.result === "paid") {
+    throw Object.assign(
+      new BuyerOrderError(409, "Your payment for this order went through, so it can no longer be cancelled here. Request a refund instead.", "paid_use_refund"),
+      { order: await serializeBuyerOrder(fresh, userId) },
+    );
+  }
+  if (outcome.result === "skipped") {
+    throw new BuyerOrderError(409, "This order can no longer be cancelled", "not_cancellable");
+  }
+  return serializeBuyerOrder(fresh, userId);
+};
+
 module.exports = {
+  cancelOrder,
   serializeBuyerOrder,
   listBuyerOrders,
   awaitingConfirmation,

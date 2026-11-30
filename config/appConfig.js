@@ -44,6 +44,14 @@ const appConfig = {
       // 0 = no limit.
       maxAmount: Number(process.env.CASH_ON_DELIVERY_MAX_AMOUNT || 0),
     },
+
+    // An unpaid online order holds its stock until it is paid or expires.
+    // It expires this long after it was placed — or, when a checkout was
+    // opened close to that, `checkoutGraceMinutes` after the checkout opened,
+    // so a buyer mid-payment is not cut off. Payments cannot be started after
+    // the first deadline. services/orderExpiryService.
+    unpaidOrderTtlMinutes: Number(process.env.UNPAID_ORDER_TTL_MINUTES || 60),
+    checkoutGraceMinutes: Number(process.env.CHECKOUT_GRACE_MINUTES || 30),
   },
 
   // Payment Configuration

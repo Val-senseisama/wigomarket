@@ -10,6 +10,7 @@ const {
   getAwaitingConfirmation,
   trackOrder,
   respondToDelivery,
+  cancelOrder,
 } = require("../controllers/order/buyerOrders");
 const {
   getRefundable,
@@ -125,6 +126,20 @@ router.post("/create", authMiddleware, createOrder);
  *         canPay:
  *           type: boolean
  *           description: Unpaid online order — show "Make Payment" (POST /api/payment/initialize)
+ *         payBy:
+ *           type: string
+ *           format: date-time
+ *           nullable: true
+ *           description: >
+ *             For an unpaid online order, when it is cancelled if still unpaid and
+ *             its items go back on sale. Payment can be started until 60 minutes
+ *             after the order was placed; a checkout opened near that gets 30 more
+ *             minutes. Null otherwise.
+ *         canCancel:
+ *           type: boolean
+ *           description: >
+ *             Show "Cancel order" (POST /api/order/{id}/cancel): the seller has not
+ *             accepted it yet and it is unpaid or cash on delivery.
  *         expectedDelivery:
  *           type: object
  *           nullable: true
@@ -826,6 +841,60 @@ router.get("/:id/track", authMiddleware, trackOrder);
  *         description: Cancelled, already delivered, or ("Not yet") the rider has not marked it delivered
  */
 router.post("/:id/delivery-response", authMiddleware, respondToDelivery);
+
+/**
+ * @swagger
+ * /api/order/{id}/cancel:
+ *   post:
+ *     summary: Cancel my order
+ *     description: >
+ *       The buyer cancels an order the seller has not accepted yet (`canCancel`).
+ *       Its items go back on sale. Only unpaid online orders and cash-on-delivery
+ *       orders can be cancelled; a paid online order answers 409 `paid_use_refund`
+ *       — request a refund instead (POST /api/order/{id}/refund-requests).
+ *
+ *       If a checkout was opened, the payment provider is asked first: when the
+ *       payment went through after all, the order is marked paid and the answer
+ *       is 409 `paid_use_refund` with the updated order in `data`.
+ *     tags: [Orders]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema: { type: string }
+ *     requestBody:
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               reason: { type: string, maxLength: 500, description: "Optional; kept in the audit log" }
+ *     responses:
+ *       200:
+ *         description: Cancelled
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success: { type: boolean, example: true }
+ *                 message: { type: string, example: "Order cancelled" }
+ *                 data: { $ref: '#/components/schemas/BuyerOrder' }
+ *       400:
+ *         description: Invalid order id
+ *       404:
+ *         description: Not the buyer's order
+ *       409:
+ *         description: >
+ *           Not cancellable. `code` is `already_cancelled`, `already_accepted`
+ *           (the seller has confirmed it), `paid_use_refund`, `busy` (a payment
+ *           check is running — retry shortly), `payment_problem` or `not_cancellable`.
+ *       502:
+ *         description: The payment provider could not be asked whether the order was paid — retry shortly
+ */
+router.post("/:id/cancel", authMiddleware, cancelOrder);
 
 /**
  * @swagger

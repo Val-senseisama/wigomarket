@@ -17,11 +17,13 @@
  *      └───────────┴────────────┴─────────────┴────────────────► cancelled
  *
  *   Ownership:
+ *     buyer  : pending → cancelled (unpaid or cash orders only)
  *     seller : pending → confirmed → preparing → pickUpReady
  *              (+ pickUpReady → delivered for self_delivery / pickup orders)
  *     rider  : pickUpReady → inTransit → delivered (delivery_agent orders)
  *     admin  : may perform any transition (override)
- *     system : automated transitions (e.g. dual-confirm delivery credit)
+ *     system : automated transitions (e.g. dual-confirm delivery credit,
+ *              expiring unpaid online orders)
  */
 
 const STATUS = {
@@ -45,6 +47,7 @@ const STATUS_LABELS = {
 };
 
 const ROLE = {
+  BUYER: "buyer",
   SELLER: "seller",
   RIDER: "rider",
   ADMIN: "admin",
@@ -80,7 +83,9 @@ const TRANSITIONS = [
   { from: STATUS.PICKUP_READY, to: STATUS.DELIVERED, roles: [ROLE.SELLER, ROLE.SYSTEM], deliveryMethod: "self_delivery" },
 
   // Cancellation — allowed from any pre-delivery (non-terminal, pre-transit) state.
-  { from: STATUS.PENDING, to: STATUS.CANCELLED, roles: [ROLE.SELLER] },
+  // Before the seller confirms, the buyer may cancel (unpaid or cash orders —
+  // services/orderExpiryService) and the system expires unpaid online orders.
+  { from: STATUS.PENDING, to: STATUS.CANCELLED, roles: [ROLE.SELLER, ROLE.BUYER, ROLE.SYSTEM] },
   { from: STATUS.CONFIRMED, to: STATUS.CANCELLED, roles: [ROLE.SELLER] },
   { from: STATUS.PREPARING, to: STATUS.CANCELLED, roles: [ROLE.SELLER] },
   { from: STATUS.PICKUP_READY, to: STATUS.CANCELLED, roles: [ROLE.SELLER] },

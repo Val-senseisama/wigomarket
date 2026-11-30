@@ -69,4 +69,22 @@ const respondToDelivery = asyncHandler(async (req, res) => {
   }
 });
 
-module.exports = { getMyOrders, getAwaitingConfirmation, trackOrder, respondToDelivery };
+/** POST /api/order/:id/cancel — { reason? } */
+const cancelOrder = asyncHandler(async (req, res) => {
+  try {
+    const data = await svc.cancelOrder({
+      orderId: req.params.id,
+      userId: req.user._id,
+      reason: req.body?.reason,
+      actorContext: actorContext(req),
+    });
+    res.json({ success: true, message: "Order cancelled", data });
+  } catch (err) {
+    if (err instanceof svc.BuyerOrderError && err.order) {
+      return res.status(err.statusCode).json({ success: false, code: err.code, message: err.message, data: err.order });
+    }
+    return fail(res, err);
+  }
+});
+
+module.exports = { getMyOrders, getAwaitingConfirmation, trackOrder, respondToDelivery, cancelOrder };

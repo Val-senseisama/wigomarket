@@ -94,7 +94,8 @@ router.post("/webhook", handlePaymentWebhook); // legacy Flutterwave URL
  *       on an unpaid order (`canPay` in GET /api/order/my-orders). Each call
  *       opens a fresh checkout under a new `reference`, so a buyer who closed
  *       the tab can call it again. Refused (400) for a paid, cancelled or
- *       cash-on-delivery order. After paying, the buyer is sent to
+ *       cash-on-delivery order, and for an order placed more than 60 minutes
+ *       ago (unpaid orders expire; see `payBy` on the buyer's order). After paying, the buyer is sent to
  *       `FRONTEND_URL/payment/callback?orderId=<orderId>`; the client then
  *       calls `POST /api/payment/verify`.
  *     tags:
@@ -142,7 +143,7 @@ router.post("/webhook", handlePaymentWebhook); // legacy Flutterwave URL
  *                     amount:
  *                       type: number
  *       400:
- *         description: Invalid request or order already paid
+ *         description: Invalid request, or the order is paid, cancelled, cash on delivery or expired
  *       403:
  *         description: Order belongs to another user
  *       404:

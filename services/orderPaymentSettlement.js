@@ -27,12 +27,14 @@ const money = require("../utils/money");
 const audit = require("./auditService");
 const { notifyAdmins } = require("./alertService");
 const { publishStoreOrderEvent, EVENT } = require("./storeOrderEvents");
+const { takeOrderStock, StockUnavailableError } = require("./orderStock");
+const { STATUS, normalizeStatus } = require("../utils/orderStatus");
 
 class SettlementError extends Error {
   constructor(message, code) {
     super(message);
     this.name = "SettlementError";
-    this.code = code; // "reference_mismatch" | "currency_mismatch" | "amount_mismatch" | "order_not_found"
+    this.code = code; // "reference_mismatch" | "currency_mismatch" | "amount_mismatch" | "order_not_found" | "order_cancelled"
   }
 }
 
@@ -140,6 +142,23 @@ async function settleOrderPayment({ orderId, provider, charge, source, actor }) 
         );
       }
 
+      // Paid after it was cancelled (expired unpaid, or cancelled by the buyer
+      // or seller while the payment was in flight). Its stock went back at
+      // cancellation, so take it again before reviving the order; if it has
+      // gone, the payment cannot be honoured and an admin must refund it.
+      const revived = normalizeStatus(order.orderStatus) === STATUS.CANCELLED;
+      if (revived) {
+        try {
+          await takeOrderStock(order, session);
+        } catch (err) {
+          if (!(err instanceof StockUnavailableError)) throw err;
+          throw new SettlementError(
+            `Order ${orderId} was cancelled before its payment arrived and its items are no longer in stock`,
+            "order_cancelled",
+          );
+        }
+      }
+
       const commission = calculateCommissionBreakdown(order);
       const vatAmount = vatConfig ? vatConfig.calculateVAT(order.paymentIntent.amount) : 0;
 
@@ -193,20 +212,27 @@ async function settleOrderPayment({ orderId, provider, charge, source, actor }) 
       const updatedOrder = await Order.findByIdAndUpdate(
         order._id,
         {
-          paymentStatus: PaymentStatus.PAID,
-          "paymentIntent.status": "paid",
-          "paymentIntent.provider": provider,
-          "paymentIntent.providerTransactionId": charge.providerTransactionId,
-          "paymentIntent.paid_at": new Date(),
-          "paymentIntent.transaction_id": transaction.transactionId,
-          orderStatus: OrderStatus.PENDING,
-          processingLock: false,
+          $set: {
+            paymentStatus: PaymentStatus.PAID,
+            "paymentIntent.status": "paid",
+            "paymentIntent.provider": provider,
+            "paymentIntent.providerTransactionId": charge.providerTransactionId,
+            "paymentIntent.paid_at": new Date(),
+            "paymentIntent.transaction_id": transaction.transactionId,
+            orderStatus: OrderStatus.PENDING,
+            processingLock: false,
+          },
+          ...(revived && {
+            $push: { statusHistory: { status: OrderStatus.PENDING, at: new Date(), role: "system" } },
+          }),
         },
         { new: true, session },
       );
 
+
       outcome = {
         result: "settled",
+        revived,
         order: updatedOrder,
         transaction,
         commission,
@@ -231,7 +257,9 @@ async function settleOrderPayment({ orderId, provider, charge, source, actor }) 
       });
       await notifyAdmins(
         "Card payment could not be booked",
-        `A ${provider} charge was confirmed but not booked against its order (${err.code}). The buyer may have been charged; check the order and the ${provider} dashboard.`,
+        err.code === "order_cancelled"
+          ? `The buyer paid for order ${orderId} after it was cancelled, and its items are no longer in stock. Refund the ${provider} charge ${charge.providerTransactionId} from the ${provider} dashboard.`
+          : `A ${provider} charge was confirmed but not booked against its order (${err.code}). The buyer may have been charged; check the order and the ${provider} dashboard.`,
         { orderId: String(orderId), provider, providerTransactionId: charge.providerTransactionId, amount: charge.amount, error: err.message },
       ).catch(() => {});
     }
@@ -262,6 +290,16 @@ async function settleOrderPayment({ orderId, provider, charge, source, actor }) 
   // Committed: a paid card order is new to sellers, so it arrives as
   // order.created on their dashboards (fire-and-forget).
   publishStoreOrderEvent(orderId, EVENT.CREATED);
+
+  if (outcome.revived) {
+    audit.log({
+      action: "order.revived_by_payment",
+      actor,
+      resource: { type: "order", id: orderId },
+      changes: { before: { orderStatus: STATUS.CANCELLED }, after: { orderStatus: OrderStatus.PENDING } },
+      metadata: { provider, providerTransactionId: charge.providerTransactionId, source },
+    });
+  }
 
   audit.log({
     action: "payment.verified",

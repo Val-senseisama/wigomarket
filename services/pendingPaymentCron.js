@@ -255,6 +255,7 @@ async function runWalletReconciliation() {
  * Call once from app.js after the DB connection is ready.
  *
  *   Every  5 min  — recover pending payments
+ *   Every  5 min  — expire unpaid online orders (orderExpiryService)
  *   Every  5 min  — push refunds forward (see orderRefundService.recoverRefunds)
  *   Every  5 min  — confirm withdrawal payouts in transit (withdrawalPayoutService.recoverPayouts)
  *   Every 15 min  — clean up stuck 'processing' transactions
@@ -279,6 +280,10 @@ function startCron() {
     wrap("pending-payment-check", runPendingPaymentCheck),
   );
   cron.schedule(
+    "*/5 * * * *",
+    wrap("unpaid-order-expiry", () => require("./orderExpiryService").expireUnpaidOrders()),
+  );
+  cron.schedule(
     "*/10 * * * *",
     wrap("bill-payment-check", runBillPaymentCheck),
   );
@@ -300,7 +305,7 @@ function startCron() {
   );
 
   console.log(
-    "⏰ Crons scheduled: payment-check (5m), refund-recovery (5m), payout-recovery (5m), bill-check (10m), stuck-cleanup (15m), reconciliation (02:00)",
+    "⏰ Crons scheduled: payment-check (5m), unpaid-order-expiry (5m), refund-recovery (5m), payout-recovery (5m), bill-check (10m), stuck-cleanup (15m), reconciliation (02:00)",
   );
 }
 
