@@ -13,7 +13,7 @@ const confirmDelivery = asyncHandler(async (req, res) => {
   validateMongodbId(orderId);
 
   const actorContext = {
-    ip: req.headers?.["x-forwarded-for"]?.split(",")[0] || req.ip,
+    ip: req.ip,
     userAgent: req.headers?.["user-agent"],
   };
 

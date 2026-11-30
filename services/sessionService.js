@@ -99,7 +99,8 @@ const liveSessionIds = async (sessionIds) => {
 
 const clientInfo = (req) => ({
   userAgent: String(req?.headers?.["user-agent"] || "").slice(0, 512) || undefined,
-  ip: String(req?.headers?.["x-forwarded-for"]?.split(",")[0] || req?.ip || "").trim().slice(0, 64) || undefined,
+  // req.ip honours `trust proxy` (app.js); the raw X-Forwarded-For is client-controlled.
+  ip: String(req?.ip || "").slice(0, 64) || undefined,
 });
 
 const cookieOptions = () => ({

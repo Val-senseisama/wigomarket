@@ -47,6 +47,16 @@ logger.setupGlobalHandlers();
 
 const app = express();
 
+// Behind the host's load balancer, req.ip is the balancer's address unless
+// Express is told how many proxy hops to trust. Set TRUST_PROXY to that hop
+// count (1 on Heroku/Render-style hosts) so req.ip is the client's real
+// address — rate limits and audit logs depend on it. Never trust the raw
+// X-Forwarded-For header: its left-most entry is whatever the client sent.
+if (process.env.TRUST_PROXY) {
+  const hops = Number(process.env.TRUST_PROXY);
+  app.set("trust proxy", Number.isInteger(hops) ? hops : process.env.TRUST_PROXY);
+}
+
 // CORS configuration - allowing all origins for development
 app.use(
   cors({

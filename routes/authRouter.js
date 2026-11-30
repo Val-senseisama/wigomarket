@@ -557,7 +557,7 @@ router.post("/register/delivery", createDeliveryAgent);
  *       that minute sends nothing. Always returns 200 with a generic message so
  *       that the existence of an account cannot be inferred from the response.
  *       Proceed to POST /api/user/verify-reset-token once the user has the code.
- *       Rate limited to 5 requests per hour per email (429).
+ *       Rate limited to 20 requests per hour per email (429).
  *     tags:
  *       - Auth
  *     requestBody:
@@ -738,7 +738,9 @@ router.put("/reset-password", resetPassword);
  *       email gets 403 with `code: "email_unverified"`; send the user to the
  *       verification screen and offer POST /api/user/resend-verification.
  *
- *       Failed attempts are rate limited to 10 per 15 minutes per email (429).
+ *       Failed attempts are rate limited per 15 minutes: 10 per email from one
+ *       client IP, 50 per email in total (429). (Client IPs are only told apart
+ *       when the server's TRUST_PROXY is set.)
  *     tags:
  *       - Auth
  *     requestBody:
@@ -1029,7 +1031,7 @@ router.get("/logout", logoutUser); // deprecated alias of POST
  *       working. Codes expire after 15 minutes and allow 5 attempts. At most one
  *       code per minute per address. Always 200 with the same message, whether or
  *       not the account exists or is already verified.
- *       Rate limited to 5 requests per hour per email (429).
+ *       Rate limited to 20 requests per hour per email (429).
  *     tags:
  *       - Auth
  *     requestBody:
@@ -2184,6 +2186,12 @@ router.patch("/cart/selection", authMiddleware, setCartSelection);
  *       creation). The refresh token is also set as an HTTP-only cookie for
  *       web clients.
  *
+ *       The account's password is required with the code: the code proves the
+ *       inbox, the password proves the caller set up the account. If someone else
+ *       signed up with this email, the owner gets 401 `password_mismatch` and must
+ *       reset the password (forgot-password-token → verify-reset-token →
+ *       reset-password), request a new code, then verify with the new password.
+ *
  *       Codes expire after 15 minutes; 5 wrong codes destroy it. Request a new one
  *       with POST /api/user/resend-verification. Rate limited to 20 checks per hour
  *       per email (429).
@@ -2198,11 +2206,16 @@ router.patch("/cart/selection", authMiddleware, setCartSelection);
  *             required:
  *               - email
  *               - code
+ *               - password
  *             properties:
  *               email:
  *                 type: string
  *                 format: email
  *                 description: The same email used during registration
+ *               password:
+ *                 type: string
+ *                 format: password
+ *                 description: The password chosen at registration
  *                 example: "user@example.com"
  *               code:
  *                 type: string
@@ -2291,6 +2304,10 @@ router.patch("/cart/selection", authMiddleware, setCartSelection);
  *                 msg:
  *                   type: string
  *                   example: "User not found"
+ *       401:
+ *         description: >
+ *           `code: "password_mismatch"` — the code is right but the password is not
+ *           the account's. Reset the password, then verify with a new code.
  *       403:
  *         description: The account is blocked or deactivated
  *       429:

@@ -235,7 +235,7 @@ const audit = {
       userId: req.user?._id,
       email: req.user?.email,
       role: req.activeRole || req.user?.activeRole,
-      ip: req.headers?.["x-forwarded-for"]?.split(",")[0] || req.ip,
+      ip: req.ip,
       userAgent: req.headers?.["user-agent"],
     };
   },

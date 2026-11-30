@@ -40,7 +40,7 @@ const errorHandler = (err, req, res, next) => {
     statusCode,
     userId: req.user?._id?.toString(),
     role: req.user?.activeRole,
-    ip: req.headers?.["x-forwarded-for"]?.split(",")[0] || req.ip,
+    ip: req.ip,
     stack: err.stack,
     // Only include request body in non-production to aid debugging.
     // Never log body in production — it may contain card data or PII.

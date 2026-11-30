@@ -18,7 +18,7 @@ const fail = (res, err) => {
 };
 
 const actorContext = (req) => ({
-  ip: req.headers?.["x-forwarded-for"]?.split(",")[0] || req.ip,
+  ip: req.ip,
   userAgent: req.headers?.["user-agent"],
 });
 

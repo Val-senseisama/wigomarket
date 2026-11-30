@@ -249,7 +249,7 @@ describe("Sign-up verification", () => {
     expect(stored.code).not.toBe(code);
     expect(stored.purpose).toBe("verify_email");
 
-    const verify = await request(app).post("/api/user/verify").send({ email: "NEW.SELLER@example.com", code });
+    const verify = await request(app).post("/api/user/verify").send({ email: "NEW.SELLER@example.com", code, password: "SecurePass1" });
     expect(verify.status).toBe(200);
     expect(verify.body.refreshToken).toBeTruthy();
     expect((await getMe(verify.body.token)).status).toBe(200);
@@ -262,13 +262,13 @@ describe("Sign-up verification", () => {
     const wrong = code === "000000" ? "111111" : "000000";
 
     for (let i = 0; i < 4; i += 1) {
-      const r = await request(app).post("/api/user/verify").send({ email: "guess@example.com", code: wrong });
+      const r = await request(app).post("/api/user/verify").send({ email: "guess@example.com", code: wrong, password: "SecurePass1" });
       expect(r.body.code).toBe("invalid");
     }
-    const fifth = await request(app).post("/api/user/verify").send({ email: "guess@example.com", code: wrong });
+    const fifth = await request(app).post("/api/user/verify").send({ email: "guess@example.com", code: wrong, password: "SecurePass1" });
     expect(fifth.body.code).toBe("too_many_attempts");
 
-    const right = await request(app).post("/api/user/verify").send({ email: "guess@example.com", code });
+    const right = await request(app).post("/api/user/verify").send({ email: "guess@example.com", code, password: "SecurePass1" });
     expect(right.status).toBe(400);
     expect((await User.findOne({ email: "guess@example.com" })).status).toBe("pending");
   });
@@ -279,7 +279,7 @@ describe("Sign-up verification", () => {
     await request(app).post("/api/user/forgot-password-token").send({ email: "mixed@example.com" });
     const resetCode = lastCodeSentTo("mixed@example.com");
 
-    const res = await request(app).post("/api/user/verify").send({ email: "mixed@example.com", code: resetCode });
+    const res = await request(app).post("/api/user/verify").send({ email: "mixed@example.com", code: resetCode, password: "SecurePass1" });
     expect(res.status).toBe(400);
   });
 
@@ -300,10 +300,10 @@ describe("Sign-up verification", () => {
     expect(second).toMatch(/^\d{6}$/);
 
     if (second !== first) {
-      const old = await request(app).post("/api/user/verify").send({ email: "resend@example.com", code: first });
+      const old = await request(app).post("/api/user/verify").send({ email: "resend@example.com", code: first, password: "SecurePass1" });
       expect(old.status).toBe(400);
     }
-    const ok = await request(app).post("/api/user/verify").send({ email: "resend@example.com", code: second });
+    const ok = await request(app).post("/api/user/verify").send({ email: "resend@example.com", code: second, password: "SecurePass1" });
     expect(ok.status).toBe(200);
 
     const unknown = await request(app).post("/api/user/resend-verification").send({ email: "nobody@example.com" });
@@ -311,11 +311,47 @@ describe("Sign-up verification", () => {
     expect(unknown.body.message).toBe(res.body.message);
   });
 
+  it("the emailed code alone cannot activate an account someone else signed up with", async () => {
+    // A stranger signs up with the owner's email and a password of their own.
+    await register({ email: "owner@example.com", password: "StrangerPass1" });
+    const code = lastCodeSentTo("owner@example.com");
+
+    // The owner has the code but not the stranger's password.
+    const res = await request(app)
+      .post("/api/user/verify")
+      .send({ email: "owner@example.com", code, password: "OwnerGuess1" });
+    expect(res.status).toBe(401);
+    expect(res.body.code).toBe("password_mismatch");
+    expect((await User.findOne({ email: "owner@example.com" })).status).toBe("pending");
+
+    const missing = await request(app).post("/api/user/verify").send({ email: "owner@example.com", code });
+    expect(missing.status).toBe(400);
+
+    // Recovery: reset the password, get a new code, verify with both.
+    await Token.deleteMany({ email: "owner@example.com" });
+    await request(app).post("/api/user/forgot-password-token").send({ email: "owner@example.com" });
+    const resetCode = lastCodeSentTo("owner@example.com");
+    const step2 = await request(app).post("/api/user/verify-reset-token").send({ email: "owner@example.com", code: resetCode });
+    await request(app)
+      .put("/api/user/reset-password")
+      .send({ email: "owner@example.com", password: "OwnerPass1", resetSession: step2.body.resetSession });
+
+    await Token.updateOne({ email: "owner@example.com" }, { createdAt: new Date(Date.now() - 2 * 60 * 1000) });
+    await request(app).post("/api/user/resend-verification").send({ email: "owner@example.com" });
+    const newCode = lastCodeSentTo("owner@example.com");
+    const ok = await request(app)
+      .post("/api/user/verify")
+      .send({ email: "owner@example.com", code: newCode, password: "OwnerPass1" });
+    expect(ok.status).toBe(200);
+    // The stranger's password is dead.
+    expect((await login("owner@example.com", "StrangerPass1")).status).toBe(401);
+  });
+
   it("verification does not reactivate a blocked account", async () => {
     await register({ email: "blocked@example.com" });
     const code = lastCodeSentTo("blocked@example.com");
     await User.updateOne({ email: "blocked@example.com" }, { isBlocked: true });
-    const res = await request(app).post("/api/user/verify").send({ email: "blocked@example.com", code });
+    const res = await request(app).post("/api/user/verify").send({ email: "blocked@example.com", code, password: "SecurePass1" });
     expect(res.status).toBe(403);
   });
 
