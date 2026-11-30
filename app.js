@@ -57,10 +57,35 @@ if (process.env.TRUST_PROXY) {
   app.set("trust proxy", Number.isInteger(hops) ? hops : process.env.TRUST_PROXY);
 }
 
-// CORS configuration - allowing all origins for development
+app.disable("x-powered-by");
+
+// Baseline security headers for an API that also serves Swagger UI and the
+// static client guides (no CSP: Swagger UI needs inline scripts).
+app.use((req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  if (process.env.NODE_ENV === "production") {
+    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  }
+  next();
+});
+
+// CORS: browsers may call the API with credentials (the refresh cookie) only
+// from the origins in CORS_ORIGINS (comma-separated, e.g.
+// "https://wigomarket.com,https://admin.wigomarket.com"). Mobile apps send no
+// Origin and are unaffected. Unset, every origin is allowed — fine in
+// development, flagged loudly in production.
+const corsOrigins = (process.env.CORS_ORIGINS || "")
+  .split(",")
+  .map((o) => o.trim().replace(/\/$/, ""))
+  .filter(Boolean);
+if (!corsOrigins.length && process.env.NODE_ENV === "production") {
+  logger.warn("CORS_ORIGINS is not set: any website can make credentialed requests to this API");
+}
 app.use(
   cors({
-    origin: true,
+    origin: corsOrigins.length ? corsOrigins : true,
     credentials: true,
     methods: ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
     allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With"],
