@@ -50,18 +50,27 @@ const placeOrder = asyncHandler(async (req, res) => {
       clientSideId: clientSideId?.trim(),
       actor: audit.actor(req),
     });
-    const order = await serializeBuyerOrder(result.order, req.user._id);
+    const orders = await Promise.all(result.orders.map((o) => serializeBuyerOrder(o, req.user._id)));
+    const many = orders.length > 1;
     return res.status(result.idempotent ? 200 : 201).json({
       success: true,
       message: result.idempotent
         ? "Order already placed"
         : online
-          ? "Order placed — complete payment to confirm it"
-          : "Order placed",
+          ? `${many ? "Orders" : "Order"} placed — complete payment to confirm ${many ? "them" : "it"}`
+          : `${many ? "Orders" : "Order"} placed`,
       data: {
-        order,
-        // Online: open payment.payment_url. On "failed_to_start", retry with
-        // POST /api/payment/initialize { orderId }.
+        // One order per shop. `order` is the first, for clients that show one.
+        orders,
+        order: orders[0],
+        checkoutGroup: result.checkoutGroup,
+        totals: {
+          deliveryFee: result.deliveryFee,
+          total: result.totalAmount,
+          currency: "NGN",
+        },
+        // Online: open payment.payment_url — one payment for every order. On
+        // "failed_to_start", retry with POST /api/payment/initialize { orderId }.
         payment: result.payment,
         nextStep: online
           ? result.payment?.status === "started"

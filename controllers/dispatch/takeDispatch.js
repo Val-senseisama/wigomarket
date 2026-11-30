@@ -4,6 +4,7 @@ const User = require("../../models/userModel");
 const validateMongodbId = require("../../utils/validateMongodbId");
 const { sendAgentAssignedEmail } = require("../../services/dispatchEmailService");
 const audit = require("../../services/auditService");
+const { SELLER_VISIBLE_FILTER } = require("../../utils/sellerOrderVisibility");
 
 const takeDispatch = asyncHandler(async (req, res) => {
   const { orderId } = req.body;
@@ -20,6 +21,9 @@ const takeDispatch = asyncHandler(async (req, res) => {
       _id: orderId,
       deliveryMethod: "delivery_agent",
       deliveryStatus: "pending_assignment",
+      // Only orders riders are offered: not cancelled, and paid or cash.
+      orderStatus: { $ne: "cancelled" },
+      ...SELLER_VISIBLE_FILTER,
     },
     {
       $set: {

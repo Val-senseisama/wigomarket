@@ -111,7 +111,8 @@ const verifyPayment = asyncHandler(async (req, res) => {
         status: charge.status,
         paid_at: settled.order?.paymentIntent?.paid_at ?? new Date(),
       },
-      ...(settled.commission && { commission: settled.commission }),
+      // Every order this payment covered (one per shop of the checkout).
+      orderIds: (settled.orders || [settled.order]).filter(Boolean).map((o) => o._id),
       ...(settled.vat && { vat: settled.vat }),
       ledger: settled.transaction && {
         transactionId: settled.transaction.transactionId,

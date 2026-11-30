@@ -185,10 +185,14 @@ router.get("/", authMiddleware, getCheckout);
  *     description: |
  *       Delivery fee and totals for the selected lines with the chosen method
  *       — call when the buyer picks a delivery option (and again if the
- *       address changes). Pick-up is free. A rider fee is by distance from the
- *       shop; if maps are unavailable a flat fee is returned with
- *       `deliveryFeeIsEstimate: true`. The fee is recomputed when the order is
- *       placed. Limited to 30 calls a minute.
+ *       address changes). Pick-up is free.
+ *
+ *       Items from several shops become one order per shop, each with its own
+ *       rider: a rider fee is by distance from each shop, listed per shop in
+ *       `shipments`, and `summary.deliveryFee` is their sum. If maps are
+ *       unavailable a flat fee is used for that shop and `deliveryFeeIsEstimate`
+ *       is true. Fees are recomputed when the order is placed. Limited to 30
+ *       calls a minute.
  *     tags: [Checkout]
  *     security:
  *       - bearerAuth: []
@@ -219,7 +223,19 @@ router.get("/", authMiddleware, getCheckout);
  *                   properties:
  *                     deliveryMethod: { type: string }
  *                     summary: { $ref: '#/components/schemas/CheckoutSummary' }
- *                     deliveryFeeIsEstimate: { type: boolean }
+ *                     shipments:
+ *                       type: array
+ *                       description: One per shop — each becomes its own order.
+ *                       items:
+ *                         type: object
+ *                         properties:
+ *                           store: { type: object, properties: { id: { type: string }, name: { type: string } } }
+ *                           itemCount: { type: integer, example: 2 }
+ *                           itemsTotal: { type: number, example: 2000 }
+ *                           deliveryFee: { type: number, example: 500 }
+ *                           deliveryFeeIsEstimate: { type: boolean }
+ *                           total: { type: number, example: 2500 }
+ *                     deliveryFeeIsEstimate: { type: boolean, description: true when any shop's fee is the flat fallback }
  *                     estimate: { type: object, properties: { from: { type: string, format: date-time }, to: { type: string, format: date-time } } }
  *                     paymentOptions:
  *                       type: array
@@ -241,9 +257,16 @@ router.post("/quote", authMiddleware, quoteLimiter, quoteCheckout);
  *       and records the customer details on the order — riders and sellers
  *       contact that phone number.
  *
+ *       **One order per shop.** Lines from several shops become several
+ *       orders (`data.orders`), sharing `checkoutGroup`. Each has its own
+ *       seller, status, rider and delivery fee, and is cancelled, tracked and
+ *       refunded on its own. `data.order` is the first of them, for clients
+ *       that show one; `data.totals` covers the whole checkout.
+ *
  *       `paymentMethod: online` — the order is created unpaid and the
  *       provider's hosted payment page is opened: send the buyer to
- *       `data.payment.payment_url`. Payment is confirmed by webhook; the buyer
+ *       `data.payment.payment_url` — one payment for every order of the
+ *       checkout (`payment.amount` is the total). Payment is confirmed by webhook; the buyer
  *       lands on `${FRONTEND_URL}/payment/callback?orderId=…`, where the app
  *       calls `GET /api/payment/status/{orderId}`. If the page could not be
  *       opened (`payment.status: failed_to_start`) the order still exists;
@@ -255,8 +278,8 @@ router.post("/quote", authMiddleware, quoteLimiter, quoteCheckout);
  *       (`paymentOptions[].available`).
  *
  *       Send a `clientSideId` (e.g. a UUID made when the Summary screen opens)
- *       so a double tap or retry returns the same order (200) instead of a
- *       second one.
+ *       so a double tap or retry returns the same orders (200) instead of new
+ *       ones.
  *     tags: [Checkout]
  *     security:
  *       - bearerAuth: []
@@ -284,7 +307,18 @@ router.post("/quote", authMiddleware, quoteLimiter, quoteCheckout);
  *                 data:
  *                   type: object
  *                   properties:
+ *                     orders:
+ *                       type: array
+ *                       description: One order per shop
+ *                       items: { $ref: '#/components/schemas/BuyerOrder' }
  *                     order: { $ref: '#/components/schemas/BuyerOrder' }
+ *                     checkoutGroup: { type: string, example: "chk-3k9x2lq1" }
+ *                     totals:
+ *                       type: object
+ *                       properties:
+ *                         deliveryFee: { type: number, example: 1300 }
+ *                         total: { type: number, example: 6300 }
+ *                         currency: { type: string, example: "NGN" }
  *                     payment:
  *                       type: object
  *                       nullable: true
@@ -293,7 +327,8 @@ router.post("/quote", authMiddleware, quoteLimiter, quoteCheckout);
  *                         payment_url: { type: string }
  *                         reference: { type: string }
  *                         provider: { type: string }
- *                         amount: { type: number }
+ *                         amount: { type: number, description: Total for every order it pays }
+ *                         orderIds: { type: array, items: { type: string } }
  *                         message: { type: string }
  *                     nextStep: { type: string, enum: [redirect_to_payment, retry_payment, done] }
  *       200:

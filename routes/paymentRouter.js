@@ -92,7 +92,8 @@ router.post("/webhook", handlePaymentWebhook); // legacy Flutterwave URL
  *       does this for an online order; call this one to retry — when that
  *       response had `payment.status: failed_to_start`, or from "Make Payment"
  *       on an unpaid order (`canPay` in GET /api/order/my-orders). Each call
- *       opens a fresh checkout under a new `reference`, so a buyer who closed
+ *       pays every unpaid, uncancelled order of the same checkout (one order
+ *       per shop) in one go, and opens a fresh checkout under a new `reference`, so a buyer who closed
  *       the tab can call it again. Refused (400) for a paid, cancelled or
  *       cash-on-delivery order, and for an order placed more than 60 minutes
  *       ago (unpaid orders expire; see `payBy` on the buyer's order). After paying, the buyer is sent to
@@ -140,8 +141,16 @@ router.post("/webhook", handlePaymentWebhook); // legacy Flutterwave URL
  *                       enum: [monnify, flutterwave]
  *                     orderId:
  *                       type: string
+ *                     orderIds:
+ *                       type: array
+ *                       items:
+ *                         type: string
+ *                       description: >
+ *                         Every order this payment covers — the order's unpaid,
+ *                         uncancelled siblings from the same checkout (one per shop)
  *                     amount:
  *                       type: number
+ *                       description: Total of the orders in orderIds
  *       400:
  *         description: Invalid request, or the order is paid, cancelled, cash on delivery or expired
  *       403:
@@ -201,6 +210,11 @@ router.post("/initialize", authMiddleware, paymentInitLimiter, initializePayment
  *                   properties:
  *                     order:
  *                       type: object
+ *                     orderIds:
+ *                       type: array
+ *                       items:
+ *                         type: string
+ *                       description: Every order the payment covered (one per shop of the checkout)
  *                     payment:
  *                       type: object
  *                       properties:

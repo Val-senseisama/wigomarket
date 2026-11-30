@@ -11,6 +11,13 @@ var orderSchema = new mongoose.Schema(
       sparse: true,
       index: true,
     },
+    // One checkout makes one order per shop; they share this id and are paid
+    // with one charge (services/checkoutService, orderPaymentInit). Every
+    // order holds the lines of exactly one store.
+    checkoutGroup: {
+      type: String,
+      index: true,
+    },
     products: [
       {
         product: {
@@ -202,6 +209,8 @@ var orderSchema = new mongoose.Schema(
     },
     // ID provided by the client (frontend) to prevent duplicate orders
     // from the same action (e.g. double-click)
+    // The client's idempotency key, on the first order of its checkout group
+    // only (it is unique); a retry returns the whole group.
     clientSideId: {
       type: String,
       index: true,

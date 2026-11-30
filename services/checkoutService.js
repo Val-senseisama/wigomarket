@@ -244,81 +244,122 @@ const clearProfile = (userId) => User.updateOne({ _id: userId }, { $unset: { che
 // ── Delivery fee ─────────────────────────────────────────────────────────────
 
 /**
- * Rider fee from the shop to the buyer, plus the GeoJSON point to store.
- * Deliberately outside any transaction: the Mapbox calls are billed, and
- * withTransaction() re-runs its callback on transient errors.
- *
- * The fee is measured from the shop of the first selected line — one rider,
- * one pick-up — as before.
+ * Where the rider goes: the buyer's coordinates if known (sent, or looked up
+ * from a placeId), else the typed address. Also the GeoJSON point to store on
+ * the order. Looked up once per checkout, whatever the number of shops.
  */
-const priceDelivery = async (entries, input) => {
-  let deliveryFee = 0;
-  let deliveryMetadata = null;
-  let placeDetails = null;
+const resolveBuyerPoint = async (input) => {
   const loc = input.location;
+  let placeDetails = null;
+  let target = fullAddress(input);
+  if (loc?.lat != null) {
+    target = { lat: loc.lat, lng: loc.lng };
+  } else if (loc?.placeId) {
+    placeDetails = await mapboxService.getPlaceDetails(loc.placeId);
+    if (placeDetails) target = { lat: placeDetails.lat, lng: placeDetails.lng };
+  }
 
-  if (input.deliveryMethod === DeliveryMethod.DELIVERY_AGENT) {
-    try {
-      const store = entries[0].product.store;
-      const storeLocation =
-        store.location?.coordinates?.length === 2
-          ? { lat: store.location.coordinates[1], lng: store.location.coordinates[0] }
-          : store.address;
+  let resolvedLocation;
+  if (loc?.lat != null) {
+    resolvedLocation = { type: "Point", coordinates: [loc.lng, loc.lat], formattedAddress: fullAddress(input) };
+  } else if (placeDetails) {
+    resolvedLocation = {
+      type: "Point",
+      coordinates: [placeDetails.lng, placeDetails.lat],
+      formattedAddress: placeDetails.formattedAddress,
+    };
+  }
+  return { target, resolvedLocation };
+};
 
-      let userLocation = fullAddress(input);
-      if (loc?.lat != null) {
-        userLocation = { lat: loc.lat, lng: loc.lng };
-      } else if (loc?.placeId) {
-        placeDetails = await mapboxService.getPlaceDetails(loc.placeId);
-        if (placeDetails) userLocation = { lat: placeDetails.lat, lng: placeDetails.lng };
-      }
-
-      const feeData = await deliveryFeeService.calculateDeliveryFee(storeLocation, userLocation);
-      deliveryFee = feeData.fee;
-      deliveryMetadata = {
+/**
+ * Rider fee from one shop to the buyer. Deliberately outside any
+ * transaction: the Mapbox calls are billed, and withTransaction() re-runs its
+ * callback on transient errors.
+ */
+const riderFee = async (store, target) => {
+  const storeLocation =
+    store.location?.coordinates?.length === 2
+      ? { lat: store.location.coordinates[1], lng: store.location.coordinates[0] }
+      : store.address;
+  try {
+    const feeData = await deliveryFeeService.calculateDeliveryFee(storeLocation, target);
+    return {
+      deliveryFee: feeData.fee,
+      deliveryMetadata: {
         distance: feeData.distance,
         estimatedTime: feeData.estimatedTime,
         calculatedAt: new Date(),
         storeAddress: store.address,
         fallback: feeData.fallback || false,
-      };
-    } catch (error) {
-      if (error.message.includes("exceeds maximum")) {
-        throw new CheckoutError(400, error.message, "too_far");
-      }
-      // Maps unavailable: flat fee rather than no order.
-      deliveryFee = appConfig.delivery.baseFee;
-      deliveryMetadata = {
+      },
+    };
+  } catch (error) {
+    if (error.message.includes("exceeds maximum")) {
+      throw new CheckoutError(400, `${store.name}: ${error.message}`, "too_far");
+    }
+    // Maps unavailable: flat fee rather than no order.
+    console.warn(`⚠️ Using fallback delivery fee: ${appConfig.delivery.baseFee} NGN (${error.message})`);
+    return {
+      deliveryFee: appConfig.delivery.baseFee,
+      deliveryMetadata: {
         distance: 0,
         estimatedTime: 0,
         calculatedAt: new Date(),
+        storeAddress: store.address,
         fallback: true,
         error: error.message,
-      };
-      console.warn(`⚠️ Using fallback delivery fee: ${deliveryFee} NGN (${error.message})`);
-    }
-  }
-
-  let resolvedLocation;
-  if (loc?.lat != null) {
-    resolvedLocation = {
-      type: "Point",
-      coordinates: [loc.lng, loc.lat],
-      formattedAddress: fullAddress(input),
+      },
     };
-  } else if (loc?.placeId) {
-    const details = placeDetails || (await mapboxService.getPlaceDetails(loc.placeId));
-    if (details) {
-      resolvedLocation = {
-        type: "Point",
-        coordinates: [details.lng, details.lat],
-        formattedAddress: details.formattedAddress,
-      };
-    }
   }
-
-  return { deliveryFee, deliveryMetadata, resolvedLocation };
 };
+
+/** The selected lines split by shop, in the order the shops first appear. */
+const groupByStore = (entries) => {
+  const groups = new Map();
+  for (const entry of entries) {
+    const id = String(entry.product.store?._id);
+    if (!groups.has(id)) groups.set(id, { store: entry.product.store, entries: [] });
+    groups.get(id).entries.push(entry);
+  }
+  return [...groups.values()];
+};
+
+/**
+ * One shipment per shop: each shop's lines become their own order, with their
+ * own rider and delivery fee (free for pick-up).
+ *
+ * @returns {Promise<{ shipments: Array<{ store, entries, deliveryFee, deliveryMetadata }>, resolvedLocation }>}
+ */
+const priceShipments = async (entries, input) => {
+  const groups = groupByStore(entries);
+  if (input.deliveryMethod !== DeliveryMethod.DELIVERY_AGENT) {
+    return {
+      shipments: groups.map((g) => ({ ...g, deliveryFee: 0, deliveryMetadata: null })),
+      resolvedLocation: (await resolveBuyerPoint(input)).resolvedLocation,
+    };
+  }
+  const { target, resolvedLocation } = await resolveBuyerPoint(input);
+  const shipments = [];
+  for (const g of groups) shipments.push({ ...g, ...(await riderFee(g.store, target)) });
+  return { shipments, resolvedLocation };
+};
+
+const totalFee = (shipments) => money.sum(shipments, (s) => s.deliveryFee);
+
+/** The per-shop breakdown shown on the summary. */
+const shipmentRows = (shipments) =>
+  shipments.map((s) => {
+    const itemsTotal = summarize(s.entries).itemsTotal;
+    return {
+      store: { id: s.store?._id ?? null, name: s.store?.name ?? null },
+      itemCount: s.entries.reduce((n, e) => n + e.line.count, 0),
+      itemsTotal,
+      deliveryFee: s.deliveryFee,
+      deliveryFeeIsEstimate: Boolean(s.deliveryMetadata?.fallback),
+      total: money.add(itemsTotal, s.deliveryFee),
+    };
+  });
 
 // ── Screens ──────────────────────────────────────────────────────────────────
 
@@ -388,19 +429,28 @@ const quote = async (userId, body) => {
 
   const entries = await selectedEntries(userId);
   assertOrderable(entries, deliveryMethod);
-  const { deliveryFee, deliveryMetadata } = await priceDelivery(entries, { ...value, deliveryMethod });
-  const summary = summaryOf(entries, deliveryFee);
+  const { shipments } = await priceShipments(entries, { ...value, deliveryMethod });
+  const summary = summaryOf(entries, totalFee(shipments));
   return {
     deliveryMethod,
     summary,
-    deliveryFeeIsEstimate: Boolean(deliveryMetadata?.fallback),
+    // One order (and, for rider delivery, one rider and fee) per shop.
+    shipments: shipmentRows(shipments),
+    deliveryFeeIsEstimate: shipments.some((s) => s.deliveryMetadata?.fallback),
     estimate: estimateWindow(deliveryMethod),
     paymentOptions: paymentOptions(summary.total),
   };
 };
 
+/** Every order of a checkout group, oldest first. */
+const groupOrders = (order) =>
+  order.checkoutGroup
+    ? Order.find({ checkoutGroup: order.checkoutGroup, orderedBy: order.orderedBy }).sort({ _id: 1 })
+    : Promise.resolve([order]);
+
 /**
- * Place an order from the selected cart lines.
+ * Place the selected cart lines: one order per shop, all in one transaction
+ * and sharing a checkoutGroup, paid with one online charge (or each in cash).
  *
  * @param {Object} params
  * @param {Object} params.user      { _id, email, mobile, fullName }
@@ -410,7 +460,8 @@ const quote = async (userId, body) => {
  * @param {boolean} params.startPayment  open the hosted checkout after commit
  * @param {string} [params.clientSideId]
  * @param {Object} [params.actor]
- * @returns {Promise<{ order, totalAmount, deliveryFee, idempotent, payment }>}
+ * @returns {Promise<{ orders, order, checkoutGroup, totalAmount, deliveryFee, idempotent, payment }>}
+ *   `order` is the first of `orders`; totals are for the whole checkout.
  * @throws {CheckoutError}
  */
 const placeOrder = async ({ user, input, storedPaymentMethod, startPayment, clientSideId, actor }) => {
@@ -418,9 +469,7 @@ const placeOrder = async ({ user, input, storedPaymentMethod, startPayment, clie
 
   if (clientSideId) {
     const existing = await Order.findOne({ clientSideId, orderedBy: userId });
-    if (existing) {
-      return { order: existing, totalAmount: existing.paymentIntent.amount, deliveryFee: existing.deliveryFee, idempotent: true, payment: null };
-    }
+    if (existing) return replay(existing);
   }
 
   // Validate and price outside the transaction (billed maps calls), then
@@ -434,87 +483,97 @@ const placeOrder = async ({ user, input, storedPaymentMethod, startPayment, clie
     if (!cash.available) throw new CheckoutError(400, cash.reason, "cash_unavailable");
   }
 
-  const { deliveryFee, deliveryMetadata, resolvedLocation } = await priceDelivery(preview, input);
+  const { shipments, resolvedLocation } = await priceShipments(preview, input);
+  const feeByStore = new Map(shipments.map((s) => [String(s.store._id), s]));
+  const checkoutGroup = uniqid("chk-");
 
   const session = await mongoose.startSession();
-  let orderId;
+  let orderIds = [];
   let totalAmount;
   try {
     await session.withTransaction(async () => {
+      orderIds = [];
       const entries = await selectedEntries(userId, session);
       assertOrderable(entries, input.deliveryMethod);
 
-      // The fee and the cash check above were worked out for `preview`; order
-      // exactly those lines or nothing, so a cart edited in another tab
-      // meanwhile cannot ride on a fee or limit computed for different lines.
+      // The fees and the cash check above were worked out for `preview`;
+      // order exactly those lines or nothing, so a cart edited in another tab
+      // meanwhile cannot ride on fees or a limit computed for different lines.
       if (lineSignature(entries) !== lineSignature(preview)) {
         throw new CheckoutError(400, "Your cart changed while placing the order. Review it and try again.", "cart_changed");
       }
 
-      const itemsTotal = summarize(entries).itemsTotal;
-      totalAmount = money.add(itemsTotal, deliveryFee);
+      const groups = groupByStore(entries);
+      totalAmount = money.add(summarize(entries).itemsTotal, totalFee(shipments));
 
-      // Cash limit against the real total, delivery fee included.
+      // Cash limit against the real total, every delivery fee included.
       if (storedPaymentMethod === "cash") {
         const cash = paymentOptions(totalAmount).find((o) => o.method === PAY.CASH);
         if (!cash.available) throw new CheckoutError(400, cash.reason, "cash_unavailable");
       }
-      const orderNumber = await generateOrderNumber(session);
 
-      const order = new Order({
-        orderNumber,
-        // Unit prices snapshotted per line (see orderModel), at the chosen
-        // variant's price for a variable product.
-        products: entries.map(({ line, product, resolved }) => ({
-          product: product._id,
-          count: line.count,
-          store: product.store._id,
-          price: resolved.vendorUnitPrice,
-          listedPrice: resolved.unitPrice,
-          variant: resolved.variant?._id ?? null,
-          options: resolved.variant?.options || [],
-        })),
-        paymentIntent: {
-          id: uniqid(),
-          method: storedPaymentMethod,
-          amount: totalAmount,
-          status: PaymentStatus.UNPAID,
-          created: Date.now(),
-          currency: "NGN",
-        },
-        ...(input.firstName && {
-          customer: {
-            firstName: input.firstName,
-            lastName: input.lastName,
-            phone: input.phone,
-            additionalPhone: input.additionalPhone || undefined,
+      for (const [index, group] of groups.entries()) {
+        const priced = feeByStore.get(String(group.store._id));
+        const amount = money.add(summarize(group.entries).itemsTotal, priced.deliveryFee);
+        const orderNumber = await generateOrderNumber(session);
+
+        const order = new Order({
+          orderNumber,
+          checkoutGroup,
+          // Unit prices snapshotted per line (see orderModel), at the chosen
+          // variant's price for a variable product.
+          products: group.entries.map(({ line, product, resolved }) => ({
+            product: product._id,
+            count: line.count,
+            store: product.store._id,
+            price: resolved.vendorUnitPrice,
+            listedPrice: resolved.unitPrice,
+            variant: resolved.variant?._id ?? null,
+            options: resolved.variant?.options || [],
+          })),
+          paymentIntent: {
+            id: uniqid(),
+            method: storedPaymentMethod,
+            amount,
+            status: PaymentStatus.UNPAID,
+            created: Date.now(),
+            currency: "NGN",
           },
-        }),
-        deliveryMethod: input.deliveryMethod,
-        deliveryAddress: fullAddress(input),
-        deliveryState: input.state || undefined,
-        deliveryCity: input.city || undefined,
-        ...(resolvedLocation && { deliveryLocation: resolvedLocation }),
-        deliveryNotes: input.deliveryNotes || "",
-        deliveryFee,
-        deliveryMetadata,
-        deliveryStatus:
-          input.deliveryMethod === DeliveryMethod.DELIVERY_AGENT
-            ? DeliveryStatus.PENDING_ASSIGNMENT
-            : DeliveryStatus.ASSIGNED,
-        orderedBy: userId,
-        orderStatus: OrderStatus.PENDING,
-        statusHistory: [{ status: OrderStatus.PENDING, at: new Date(), role: "system" }],
-        paymentStatus: PaymentStatus.UNPAID,
-        paymentMethod: storedPaymentMethod,
-        clientSideId,
-      });
-      await order.save({ session });
-      orderId = order._id;
+          ...(input.firstName && {
+            customer: {
+              firstName: input.firstName,
+              lastName: input.lastName,
+              phone: input.phone,
+              additionalPhone: input.additionalPhone || undefined,
+            },
+          }),
+          deliveryMethod: input.deliveryMethod,
+          deliveryAddress: fullAddress(input),
+          deliveryState: input.state || undefined,
+          deliveryCity: input.city || undefined,
+          ...(resolvedLocation && { deliveryLocation: resolvedLocation }),
+          deliveryNotes: input.deliveryNotes || "",
+          deliveryFee: priced.deliveryFee,
+          deliveryMetadata: priced.deliveryMetadata,
+          deliveryStatus:
+            input.deliveryMethod === DeliveryMethod.DELIVERY_AGENT
+              ? DeliveryStatus.PENDING_ASSIGNMENT
+              : DeliveryStatus.ASSIGNED,
+          orderedBy: userId,
+          orderStatus: OrderStatus.PENDING,
+          statusHistory: [{ status: OrderStatus.PENDING, at: new Date(), role: "system" }],
+          paymentStatus: PaymentStatus.UNPAID,
+          paymentMethod: storedPaymentMethod,
+          // Unique: only the first order carries it (a retry finds the group).
+          ...(index === 0 && clientSideId && { clientSideId }),
+        });
+        await order.save({ session });
+        orderIds.push(order._id);
+      }
 
       // Take the stock: guarded decrements, so a race that empties a shelf
-      // aborts the whole order. A variant's own stock and the product's total
-      // move together.
+      // aborts the whole checkout. A variant's own stock and the product's
+      // total move together.
       for (const { line, product, resolved } of entries) {
         const n = line.count;
         const v = resolved.variant;
@@ -549,51 +608,66 @@ const placeOrder = async ({ user, input, storedPaymentMethod, startPayment, clie
     // A concurrent retry with the same clientSideId won the unique index.
     if (err?.code === 11000 && clientSideId) {
       const existing = await Order.findOne({ clientSideId, orderedBy: userId });
-      if (existing) {
-        return { order: existing, totalAmount: existing.paymentIntent.amount, deliveryFee: existing.deliveryFee, idempotent: true, payment: null };
-      }
+      if (existing) return replay(existing);
     }
     throw err;
   } finally {
     await session.endSession();
   }
 
-  const order = await Order.findById(orderId);
+  const orders = await Order.find({ _id: { $in: orderIds } }).sort({ _id: 1 });
+  const deliveryFee = totalFee(shipments);
 
-  audit.log({
-    action: "order.created",
-    actor,
-    resource: { type: "order", id: order._id, displayName: `#${order.orderNumber}` },
-    changes: {
-      after: {
-        paymentMethod: storedPaymentMethod,
-        deliveryMethod: input.deliveryMethod,
-        totalAmount,
-        deliveryFee,
-        paymentStatus: "Unpaid",
-        orderStatus: OrderStatus.PENDING,
+  for (const order of orders) {
+    audit.log({
+      action: "order.created",
+      actor,
+      resource: { type: "order", id: order._id, displayName: `#${order.orderNumber}` },
+      changes: {
+        after: {
+          checkoutGroup,
+          paymentMethod: storedPaymentMethod,
+          deliveryMethod: input.deliveryMethod,
+          totalAmount: order.paymentIntent.amount,
+          deliveryFee: order.deliveryFee,
+          paymentStatus: "Unpaid",
+          orderStatus: OrderStatus.PENDING,
+        },
       },
-    },
-  });
+    });
+    notifyPlaced(order).catch((e) => console.log("Notification error:", e.message));
+    publishStoreOrderEvent(order._id, ORDER_EVENT.CREATED);
+  }
 
-  notifyPlaced(order).catch((e) => console.log("Notification error:", e.message));
-  publishStoreOrderEvent(order._id, ORDER_EVENT.CREATED);
-
-  // Online: open the hosted checkout now. A failure here leaves a valid,
-  // unpaid order the buyer can pay from their orders (POST
-  // /api/payment/initialize) — it never undoes the order.
+  // Online: open one hosted checkout for every order of the group. A failure
+  // here leaves valid, unpaid orders the buyer can pay from their orders
+  // (POST /api/payment/initialize) — it never undoes them.
   let payment = null;
   if (startPayment) {
     try {
-      payment = { status: "started", ...(await startOrderPayment({ order, buyer: user, actor })) };
+      payment = { status: "started", ...(await startOrderPayment({ order: orders[0], buyer: user, actor })) };
     } catch (err) {
       if (!(err instanceof PaymentStartError)) throw err;
       payment = { status: "failed_to_start", message: err.message, retry: "POST /api/payment/initialize" };
     }
   }
 
-  return { order, totalAmount, deliveryFee, idempotent: false, payment };
+  return { orders, order: orders[0], checkoutGroup, totalAmount, deliveryFee, idempotent: false, payment };
 };
+
+/** The answer to a retried checkout: the group it already placed. */
+async function replay(existing) {
+  const orders = await groupOrders(existing);
+  return {
+    orders,
+    order: orders[0],
+    checkoutGroup: existing.checkoutGroup ?? null,
+    totalAmount: money.sum(orders, (o) => o.paymentIntent.amount),
+    deliveryFee: money.sum(orders, (o) => o.deliveryFee || 0),
+    idempotent: true,
+    payment: null,
+  };
+}
 
 async function notifyPlaced(order) {
   const { sendOrderNotification, sendDeliveryAgentNotification } = require("../controllers/notification");
@@ -610,7 +684,9 @@ async function notifyPlaced(order) {
     },
     order._id,
   );
-  if (rider) {
+  // An online order is not offered to riders until it is paid
+  // (services/orderPaymentSettlement announces it then).
+  if (rider && order.paymentMethod === "cash") {
     await sendDeliveryAgentNotification(
       "new_order_available",
       `New delivery order available: Order #${order.orderNumber}`,
@@ -625,6 +701,7 @@ async function notifyPlaced(order) {
 }
 
 module.exports = {
+  groupOrders,
   getCheckout,
   quote,
   placeOrder,

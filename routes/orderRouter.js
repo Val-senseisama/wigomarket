@@ -111,6 +111,12 @@ router.post("/create", authMiddleware, createOrder);
  *       properties:
  *         id: { type: string }
  *         orderNumber: { type: string, example: "WM1201" }
+ *         checkoutGroup:
+ *           type: string
+ *           nullable: true
+ *           description: >
+ *             Orders placed in one checkout share this — one order per shop,
+ *             paid together. Group them in the UI if you like.
  *         placedAt: { type: string, format: date-time }
  *         status: { type: string, enum: [pending, confirmed, preparing, pickUpReady, inTransit, delivered, cancelled] }
  *         stage:

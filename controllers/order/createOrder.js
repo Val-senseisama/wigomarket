@@ -59,6 +59,9 @@ const createOrder = asyncHandler(async (req, res) => {
       message: result.idempotent ? "Order already exists (Idempotent response)" : "Order created successfully",
       data: {
         order,
+        // One order per shop; `order` is the first.
+        orderIds: result.orders.map((o) => o._id),
+        checkoutGroup: result.checkoutGroup,
         totalAmount: result.totalAmount,
         deliveryFee: result.deliveryFee,
         deliveryMethod: order.deliveryMethod,

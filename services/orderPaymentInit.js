@@ -1,18 +1,24 @@
 /**
- * Start a hosted checkout for an order with the active payment provider.
- * Shared by POST /api/payment/initialize (pay / retry from the orders screen)
- * and POST /api/checkout/place-order (pay straight after placing the order).
+ * Start a hosted checkout with the active payment provider. Shared by
+ * POST /api/payment/initialize (pay / retry from the orders screen) and
+ * POST /api/checkout/place-order (pay straight after placing).
+ *
+ * One checkout pays every unpaid order of the order's checkout group (one
+ * order per shop, services/checkoutService): the buyer pays once.
  *
  * Each call opens a fresh checkout under a new reference
- * (`<paymentIntent.id>-<random>`): providers refuse to reuse a reference, and
- * a buyer who closed the tab must be able to try again. Every reference is
- * kept on `paymentIntent.references` *before* the provider is called, so a
- * webhook for any of them still finds the order.
+ * (`<group or paymentIntent.id>-<random>`): providers refuse to reuse a
+ * reference, and a buyer who closed the tab must be able to try again. The
+ * reference is pushed onto `paymentIntent.references` of every order it pays
+ * *before* the provider is called, so a webhook for it still finds them; the
+ * orders carrying a reference are exactly what its charge pays for
+ * (services/orderPaymentSettlement).
  */
 const crypto = require("crypto");
 const Order = require("../models/orderModel");
 const payments = require("./payments");
 const audit = require("./auditService");
+const money = require("../utils/money");
 const { PaymentStatus } = require("../utils/constants");
 
 class PaymentStartError extends Error {
@@ -22,12 +28,27 @@ class PaymentStartError extends Error {
   }
 }
 
+const UNPAID = [PaymentStatus.UNPAID, PaymentStatus.PENDING, PaymentStatus.FAILED];
+
+/** Orders of the same checkout this payment also covers: online, unpaid, not cancelled. */
+const payableGroup = async (order) => {
+  if (!order.checkoutGroup) return [order];
+  const siblings = await Order.find({
+    checkoutGroup: order.checkoutGroup,
+    orderedBy: order.orderedBy?._id || order.orderedBy,
+    paymentMethod: { $ne: "cash" },
+    paymentStatus: { $in: UNPAID },
+    orderStatus: { $ne: "cancelled" },
+  }).sort({ _id: 1 });
+  return siblings.some((o) => String(o._id) === String(order._id)) ? siblings : [order, ...siblings];
+};
+
 /**
  * @param {Object} params
- * @param {Object} params.order  Order document (hydrated or lean)
+ * @param {Object} params.order  Order document (hydrated or lean) — any order of the group
  * @param {Object} params.buyer  { _id, email, mobile, fullName }
  * @param {Object} [params.actor] audit actor
- * @returns {Promise<{ payment_url, reference, provider, orderId, amount }>}
+ * @returns {Promise<{ payment_url, reference, provider, orderId, orderIds, amount }>}
  * @throws {PaymentStartError}
  */
 async function startOrderPayment({ order, buyer, actor }) {
@@ -47,15 +68,17 @@ async function startOrderPayment({ order, buyer, actor }) {
     throw new PaymentStartError(400, "This order has expired. Please place it again.");
   }
 
+  const orders = await payableGroup(order);
+  const orderIds = orders.map((o) => o._id);
   const provider = payments.getProvider();
   const orderId = String(order._id);
-  const totalAmount = order.paymentIntent.amount;
-  const reference = `${order.paymentIntent.id}-${crypto.randomBytes(4).toString("hex")}`;
+  const totalAmount = money.sum(orders, (o) => o.paymentIntent.amount);
+  const reference = `${order.checkoutGroup || order.paymentIntent.id}-${crypto.randomBytes(4).toString("hex")}`;
 
   // Record the reference first: if we crash after the provider call, the
-  // webhook and the cron can still tie the charge to this order.
-  await Order.updateOne(
-    { _id: order._id },
+  // webhook and the cron can still tie the charge to these orders.
+  await Order.updateMany(
+    { _id: { $in: orderIds } },
     {
       $set: {
         "paymentIntent.provider": provider.name,
@@ -68,6 +91,7 @@ async function startOrderPayment({ order, buyer, actor }) {
   );
 
   const customerName = [order.customer?.firstName, order.customer?.lastName].filter(Boolean).join(" ");
+  const numbers = orders.map((o) => `#${o.orderNumber ?? o.paymentIntent.id}`);
 
   let checkout;
   try {
@@ -80,39 +104,43 @@ async function startOrderPayment({ order, buyer, actor }) {
         phone: order.customer?.phone || buyer.mobile,
         name: customerName || buyer.fullName || "Customer",
       },
-      description: `Payment for Order #${order.orderNumber ?? order.paymentIntent.id}`,
+      description: `Payment for ${numbers.length > 1 ? "Orders" : "Order"} ${numbers.join(", ")}`,
       redirectUrl: `${process.env.FRONTEND_URL}/payment/callback?orderId=${orderId}`,
-      metadata: { orderId, userId: String(buyer._id) },
+      metadata: { orderId, orderIds: orderIds.map(String), userId: String(buyer._id) },
     });
   } catch (err) {
     audit.error({
       action: "payment.initialize_failed",
       actor,
       resource: { type: "order", id: orderId },
-      metadata: { provider: provider.name, reference, error: err.message },
+      metadata: { provider: provider.name, reference, orderIds: orderIds.map(String), error: err.message },
     });
     throw new PaymentStartError(502, "Could not start payment. Please try again.");
   }
 
   if (checkout.providerReference) {
-    await Order.updateOne(
-      { _id: order._id },
+    await Order.updateMany(
+      { _id: { $in: orderIds } },
       { $set: { "paymentIntent.providerReference": checkout.providerReference } },
     );
   }
 
-  audit.log({
-    action: "payment.initialized",
-    actor,
-    resource: { type: "order", id: orderId },
-    changes: { after: { amount: totalAmount, provider: provider.name, reference, paymentStatus: "Pending" } },
-  });
+  for (const id of orderIds) {
+    audit.log({
+      action: "payment.initialized",
+      actor,
+      resource: { type: "order", id },
+      changes: { after: { amount: totalAmount, provider: provider.name, reference, paymentStatus: "Pending" } },
+      metadata: { orderIds: orderIds.map(String) },
+    });
+  }
 
   return {
     payment_url: checkout.checkoutUrl,
     reference,
     provider: provider.name,
     orderId,
+    orderIds,
     amount: totalAmount,
   };
 }

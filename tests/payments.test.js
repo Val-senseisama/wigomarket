@@ -343,7 +343,7 @@ describe("settleOrderPayment", () => {
     expect(order.paymentStatus).toBe("Paid");
     expect(order.paymentIntent).toMatchObject({ provider: "monnify", providerTransactionId: paid.providerTransactionId });
     const tx = await Transaction.findOne({ reference: `Payment-${ctx.order._id}` });
-    expect(tx.metadata).toMatchObject({ paymentMethod: "monnify", externalEventId: `monnify:charge:${paid.providerTransactionId}` });
+    expect(tx.metadata).toMatchObject({ paymentMethod: "monnify", externalEventId: `monnify:charge:${paid.providerTransactionId}:${ctx.order._id}` });
   });
 
   it("refuses a charge made under another order's reference", async () => {

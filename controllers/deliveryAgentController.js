@@ -6,6 +6,7 @@ const asyncHandler = require("express-async-handler");
 const validateMongodbId = require("../utils/validateMongodbId");
 const { Validate } = require("../Helpers/Validate");
 const { ThrowError } = require("../Helpers/Helpers");
+const { SELLER_VISIBLE_FILTER } = require("../utils/sellerOrderVisibility");
 const {
   sendPickedUpEmail,
   sendInTransitEmail,
@@ -25,11 +26,14 @@ const {
 
 // Filter for the shared "available" pool: unassigned delivery-agent orders that
 // any online rider can take. Not scoped to a single agent.
+// Unpaid online orders are left out: they may never be paid, and expire
+// (services/orderExpiryService). Same rule as the sellers' lists.
 const AVAILABLE_POOL_FILTER = {
   deliveryMethod: "delivery_agent",
   deliveryStatus: "pending_assignment",
   deliveryAgent: { $exists: false },
   orderStatus: { $ne: "cancelled" },
+  ...SELLER_VISIBLE_FILTER,
 };
 
 // Base scope for a rider's own orders (any status).
@@ -339,12 +343,15 @@ const selectOrder = asyncHandler(async (req, res) => {
       });
     }
 
-    // Assign order to delivery agent atomically with a status guard
+    // Assign order to delivery agent atomically with a status guard. Only
+    // orders riders are offered: not cancelled, and paid or cash.
     const updatedOrder = await Order.findOneAndUpdate(
       {
         _id: orderId,
         deliveryMethod: "delivery_agent",
         deliveryStatus: "pending_assignment",
+        orderStatus: { $ne: "cancelled" },
+        ...SELLER_VISIBLE_FILTER,
       },
       {
         $set: {

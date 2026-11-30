@@ -175,6 +175,8 @@ const serializeWith = (order, ctx) => {
   return {
     id: order._id,
     orderNumber: order.orderNumber || null,
+    // Orders placed in one checkout (one per shop) share this; they were paid together.
+    checkoutGroup: order.checkoutGroup || null,
     placedAt: order.createdAt,
     status: normalized,
     stage: status.stage,
