@@ -1,6 +1,7 @@
 const User = require("../../models/userModel");
 const asyncHandler = require("express-async-handler");
 const validateMongodbId = require("../../utils/validateMongodbId");
+const { mayManageUser, ADMIN_TARGET_FORBIDDEN } = require("../../utils/adminPermissions");
 const audit = require("../../services/auditService");
 const { findBlockers, anonymiseAccount } = require("../../services/accountDeletionService");
 
@@ -22,6 +23,7 @@ const { findBlockers, anonymiseAccount } = require("../../services/accountDeleti
 const deleteAUser = asyncHandler(async (req, res) => {
   const { id } = req.params;
   validateMongodbId(id);
+  if (!(await mayManageUser(req.user, id))) return res.status(403).json(ADMIN_TARGET_FORBIDDEN);
   if (String(id) === String(req.user._id)) {
     return res.status(400).json({ success: false, message: "You can't delete your own account from here" });
   }

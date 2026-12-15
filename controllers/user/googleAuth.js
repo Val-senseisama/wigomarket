@@ -123,7 +123,7 @@ const googleAuth = asyncHandler(async (req, res) => {
 
   // Google is the first factor only: an account with two-factor on still
   // needs its code (POST /api/user/2fa/verify).
-  if (user.twoFactorEnabled) return res.json(challengeResponse(user));
+  if (user.twoFactorEnabled) return res.json(await challengeResponse(user));
 
   const session = await startSession(res, user, req);
 

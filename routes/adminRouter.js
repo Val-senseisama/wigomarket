@@ -255,7 +255,7 @@ router.put("/users/:id/roles", can("users.roles"), admin.updateUserRoles);
  *       401:
  *         description: Not authenticated
  *       403:
- *         description: Not an admin
+ *         description: Not an admin with users.manage, or the target is an admin and the caller isn't a super admin
  *       404:
  *         description: Not found
  */

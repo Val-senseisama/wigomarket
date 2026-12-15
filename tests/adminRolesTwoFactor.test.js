@@ -106,13 +106,16 @@ describe("two-factor sign-in", () => {
     const { secret, otpauthUrl } = setup.body.data;
     expect(otpauthUrl).toMatch(/^otpauth:\/\/totp\/WigoMarket/);
 
-    const bad = await request(app).post("/api/user/2fa/enable").set(auth(ctx.token)).send({ code: "000000" });
+    const bad = await request(app)
+      .post("/api/user/2fa/enable")
+      .set(auth(ctx.token))
+      .send({ code: "000000", password: ctx.rawPassword });
     expect(bad.status).toBe(400);
 
     const on = await request(app)
       .post("/api/user/2fa/enable")
       .set(auth(ctx.token))
-      .send({ code: tf.totp(secret, tf.stepAt()) });
+      .send({ code: tf.totp(secret, tf.stepAt()), password: ctx.rawPassword });
     expect(on.status).toBe(200);
     expect(on.body.data.recoveryCodes).toHaveLength(10);
 
@@ -182,12 +185,86 @@ describe("two-factor sign-in", () => {
   });
 
   it("enabling signs out every other device", async () => {
-    const { user } = await createTestUser();
+    const { user, rawPassword } = await createTestUser();
     const other = await Session.create({ user: user._id, tokenHash: `o-${Date.now()}`, expiresAt: new Date(Date.now() + 60000) });
     const { token } = { token: await require("./helpers").makeToken(user._id) };
     const setup = await request(app).post("/api/user/2fa/setup").set(auth(token));
-    await request(app).post("/api/user/2fa/enable").set(auth(token)).send({ code: tf.totp(setup.body.data.secret, tf.stepAt()) });
+    await request(app)
+      .post("/api/user/2fa/enable")
+      .set(auth(token))
+      .send({ code: tf.totp(setup.body.data.secret, tf.stepAt()), password: rawPassword });
     expect((await Session.findById(other._id)).revokedAt).toBeTruthy();
+  });
+
+  it("enabling needs the password, so a stolen session can't turn it on", async () => {
+    const { token } = await createTestUser();
+    const setup = await request(app).post("/api/user/2fa/setup").set(auth(token));
+    const code = tf.totp(setup.body.data.secret, tf.stepAt());
+    for (const body of [{ code }, { code, password: "wrong" }]) {
+      const res = await request(app).post("/api/user/2fa/enable").set(auth(token)).send(body);
+      expect(res.status).toBe(401);
+      expect(res.body.code).toBe("reauth_failed");
+    }
+  });
+
+  it("Google-only accounts confirm enabling with a fresh Google sign-in", async () => {
+    const { user, token } = await createTestUser({ firebaseUid: `g-${Date.now()}` });
+    await User.updateOne({ _id: user._id }, { $unset: { password: 1 } });
+    const setup = await request(app).post("/api/user/2fa/setup").set(auth(token));
+    const code = tf.totp(setup.body.data.secret, tf.stepAt());
+    const now = Math.floor(Date.now() / 1000);
+
+    mockVerifyIdToken.mockResolvedValueOnce({ uid: user.firebaseUid, auth_time: now - 3600 });
+    const stale = await request(app).post("/api/user/2fa/enable").set(auth(token)).send({ code, idToken: "t" });
+    expect(stale.status).toBe(401);
+
+    mockVerifyIdToken.mockResolvedValueOnce({ uid: "someone-else", auth_time: now });
+    const wrongAccount = await request(app).post("/api/user/2fa/enable").set(auth(token)).send({ code, idToken: "t" });
+    expect(wrongAccount.status).toBe(401);
+
+    mockVerifyIdToken.mockResolvedValueOnce({ uid: user.firebaseUid, auth_time: now });
+    const ok = await request(app).post("/api/user/2fa/enable").set(auth(token)).send({ code, idToken: "t" });
+    expect(ok.status).toBe(200);
+  });
+
+  it("a challenge works once, only while it is the latest", async () => {
+    const { user, rawPassword, secret } = await withTwoFactor();
+    const c1 = await login(user, rawPassword);
+    const c2 = await login(user, rawPassword);
+    const code = tf.totp(secret, tf.stepAt() + 1);
+    const old = await request(app).post("/api/user/2fa/verify").send({ challenge: c1.body.challenge, code });
+    expect(old.status).toBe(401);
+    expect(old.body.code).toBe("challenge_expired");
+
+    expect((await request(app).post("/api/user/2fa/verify").send({ challenge: c2.body.challenge, code })).status).toBe(200);
+    const reused = await request(app)
+      .post("/api/user/2fa/verify")
+      .send({ challenge: c2.body.challenge, code: tf.totp(secret, tf.stepAt() + 2) });
+    expect(reused.status).toBe(401);
+    expect(reused.body.code).toBe("challenge_expired");
+  });
+
+  it("a password change kills a pending challenge", async () => {
+    const { user, rawPassword, secret } = await withTwoFactor();
+    const c = await login(user, rawPassword);
+    await User.updateOne({ _id: user._id }, { passwordChangedAt: new Date(Date.now() + 2000) });
+    const res = await request(app)
+      .post("/api/user/2fa/verify")
+      .send({ challenge: c.body.challenge, code: tf.totp(secret, tf.stepAt() + 1) });
+    expect(res.status).toBe(401);
+    expect(res.body.code).toBe("challenge_expired");
+  });
+
+  it("a challenge is burned after too many wrong codes", async () => {
+    const { user, rawPassword, recoveryCodes } = await withTwoFactor();
+    const c = await login(user, rawPassword);
+    for (let i = 0; i < tf.CHALLENGE_MAX_ATTEMPTS; i++) {
+      const wrong = await request(app).post("/api/user/2fa/verify").send({ challenge: c.body.challenge, recoveryCode: `nope-${i}` });
+      expect(wrong.body.code).toBe("invalid_code");
+    }
+    const right = await request(app).post("/api/user/2fa/verify").send({ challenge: c.body.challenge, recoveryCode: recoveryCodes[0] });
+    expect(right.status).toBe(401);
+    expect(right.body.code).toBe("challenge_expired");
   });
 
   it("admin endpoints require it when ADMIN_REQUIRE_2FA is on", async () => {
@@ -199,5 +276,27 @@ describe("two-factor sign-in", () => {
 
     const secured = await withTwoFactor({ role: ["admin"], activeRole: "admin", adminRole: "super_admin" });
     expect((await request(app).get("/api/admin/overview").set(auth(secured.token))).status).toBe(200);
+  });
+});
+
+describe("acting on admin accounts", () => {
+  it("only a super admin can block, change the status of, or delete another admin", async () => {
+    const support = await admin("support");
+    const boss = await admin("super_admin");
+    const target = await admin("finance");
+    const buyer = await createTestUser();
+
+    const as = (t) => auth(t.token);
+    expect((await request(app).put(`/api/user/block-user/${target.user._id}`).set(as(support))).status).toBe(403);
+    expect((await request(app).put(`/api/user/unblock-user/${target.user._id}`).set(as(support))).status).toBe(403);
+    expect((await request(app).delete(`/api/user/delete/${target.user._id}`).set(as(support))).status).toBe(403);
+    const status = await request(app).put(`/api/admin/users/${target.user._id}/status`).set(as(support)).send({ status: "blocked" });
+    expect(status.status).toBe(403);
+    expect((await User.findById(target.user._id).lean()).isBlocked).toBe(false);
+
+    // Support can still act on ordinary accounts; a super admin on admins.
+    expect((await request(app).put(`/api/user/block-user/${buyer.user._id}`).set(as(support))).status).toBe(200);
+    const byBoss = await request(app).put(`/api/admin/users/${target.user._id}/status`).set(as(boss)).send({ status: "blocked" });
+    expect(byBoss.status).toBe(200);
   });
 });

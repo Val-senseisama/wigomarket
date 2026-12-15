@@ -181,31 +181,85 @@ async function verifyForUser(user, { code, recoveryCode }) {
 
 // ── Sign-in challenge ────────────────────────────────────────────────────────
 
-/** A short-lived token proving the first factor passed. Not an access token. */
-const issueChallenge = (userId) => {
-  const exp = Math.floor(Date.now() / 1000) + CHALLENGE_TTL_SECONDS;
+// Wrong codes allowed against one challenge before it is burned.
+const CHALLENGE_MAX_ATTEMPTS = 5;
+
+/**
+ * A short-lived token proving the first factor passed. Not an access token.
+ * Its nonce is stored on the user, so only the latest challenge works, and
+ * it stops working once used (consumeChallenge) or burned (failChallenge).
+ */
+const issueChallenge = async (userId) => {
+  const iat = Math.floor(Date.now() / 1000);
+  const exp = iat + CHALLENGE_TTL_SECONDS;
+  const nonce = crypto.randomBytes(16).toString("hex");
+  await mongoose.model("User").updateOne(
+    { _id: userId },
+    { $set: { "twoFactor.challengeNonce": nonce, "twoFactor.challengeAttempts": 0 } },
+  );
   return {
-    challenge: jwt.sign({ id: String(userId), typ: "2fa_challenge", exp }, process.env.JWT_SECRET),
+    challenge: jwt.sign({ id: String(userId), typ: "2fa_challenge", n: nonce, iat, exp }, process.env.JWT_SECRET),
     challengeExpiresAt: new Date(exp * 1000).toISOString(),
   };
 };
 
-/** @returns {string|null} the user id, or null if invalid or expired */
+/**
+ * Decode a challenge's signature and expiry only; checkChallenge does the rest.
+ * @returns {{id: string, nonce: string, iat: number}|null}
+ */
 const readChallenge = (challenge) => {
   try {
-    const decoded = jwt.verify(String(challenge), process.env.JWT_SECRET);
-    return decoded.typ === "2fa_challenge" && mongoose.isValidObjectId(decoded.id) ? decoded.id : null;
+    const d = jwt.verify(String(challenge), process.env.JWT_SECRET);
+    if (d.typ !== "2fa_challenge" || !mongoose.isValidObjectId(d.id) || typeof d.n !== "string") return null;
+    return { id: d.id, nonce: d.n, iat: d.iat };
   } catch {
     return null;
   }
 };
 
+/**
+ * Whether a decoded challenge is still live for this user: its nonce is the
+ * current one and the password hasn't changed since it was issued.
+ */
+const checkChallenge = (user, decoded) =>
+  Boolean(
+    decoded &&
+      user?.twoFactor?.challengeNonce &&
+      user.twoFactor.challengeNonce === decoded.nonce &&
+      !user.issuedBeforePasswordChange(decoded.iat),
+  );
+
+/** Use the challenge up. False if another request already did. */
+const consumeChallenge = async (userId, nonce) => {
+  const res = await mongoose.model("User").updateOne(
+    { _id: userId, "twoFactor.challengeNonce": nonce },
+    { $unset: { "twoFactor.challengeNonce": 1, "twoFactor.challengeAttempts": 1 } },
+  );
+  return res.modifiedCount === 1;
+};
+
+/** Count a wrong code; burn the challenge after CHALLENGE_MAX_ATTEMPTS. */
+const failChallenge = async (userId, nonce) => {
+  const User = mongoose.model("User");
+  const after = await User.findOneAndUpdate(
+    { _id: userId, "twoFactor.challengeNonce": nonce },
+    { $inc: { "twoFactor.challengeAttempts": 1 } },
+    { new: true, projection: { "twoFactor.challengeAttempts": 1 } },
+  ).lean();
+  if (after && after.twoFactor.challengeAttempts >= CHALLENGE_MAX_ATTEMPTS) {
+    await User.updateOne(
+      { _id: userId, "twoFactor.challengeNonce": nonce },
+      { $unset: { "twoFactor.challengeNonce": 1, "twoFactor.challengeAttempts": 1 } },
+    );
+  }
+};
+
 /** The answer to a first factor when 2FA is on: no tokens, a challenge. */
-const challengeResponse = (user) => ({
+const challengeResponse = async (user) => ({
   success: true,
   twoFactorRequired: true,
   message: "Enter the code from your authenticator app",
-  ...issueChallenge(user._id),
+  ...(await issueChallenge(user._id)),
 });
 
 module.exports = {
@@ -223,7 +277,11 @@ module.exports = {
   newRecoveryCodes,
   hashRecoveryCode,
   verifyForUser,
+  CHALLENGE_MAX_ATTEMPTS,
   issueChallenge,
   readChallenge,
+  checkChallenge,
+  consumeChallenge,
+  failChallenge,
   challengeResponse,
 };

@@ -85,4 +85,22 @@ const permissionsOf = (user) => {
 
 const hasPermission = (user, permission) => permissionsOf(user).includes(permission);
 
-module.exports = { ADMIN_ROLES, PERMISSIONS, ROLE_PERMISSIONS, permissionsOf, hasPermission };
+/**
+ * Whether `actor` may block, unblock, change the status of, or delete the
+ * account `targetId`. Accounts holding the admin role can only be acted on by
+ * an admin with users.roles (super_admin), so a support admin can't lock out
+ * or delete the people above them.
+ * @returns {Promise<boolean>}
+ */
+const mayManageUser = async (actor, targetId) => {
+  if (hasPermission(actor, "users.roles")) return true;
+  const target = await require("mongoose").model("User").findById(targetId).select("role").lean();
+  return !(target && Array.isArray(target.role) && target.role.includes("admin"));
+};
+
+const ADMIN_TARGET_FORBIDDEN = {
+  success: false,
+  message: "Only a super admin can change another admin's account",
+};
+
+module.exports = { ADMIN_ROLES, PERMISSIONS, ROLE_PERMISSIONS, permissionsOf, hasPermission, mayManageUser, ADMIN_TARGET_FORBIDDEN };

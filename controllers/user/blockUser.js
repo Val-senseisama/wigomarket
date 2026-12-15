@@ -2,6 +2,7 @@ const User = require("../../models/userModel");
 const Token = require("../../models/tokensModel");
 const asyncHandler = require("express-async-handler");
 const validateMongodbId = require("../../utils/validateMongodbId");
+const { mayManageUser, ADMIN_TARGET_FORBIDDEN } = require("../../utils/adminPermissions");
 const jwt = require("jsonwebtoken");
 const sendEmail = require("../../controllers/emailController");
 const crypto = require("crypto");
@@ -27,6 +28,7 @@ const { revokeAllSessions } = require("../../services/sessionService");
 const blockUser = asyncHandler(async (req, res) => {
   const { id } = req.params;
   validateMongodbId(id);
+  if (!(await mayManageUser(req.user, id))) return res.status(403).json(ADMIN_TARGET_FORBIDDEN);
   try {
     const block = await User.findByIdAndUpdate(
       id,

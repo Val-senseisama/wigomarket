@@ -90,8 +90,8 @@ const twoFactorLimiter = limiter({
   keyGenerator: (req) => {
     if (req.user?._id) return `user:${req.user._id}`;
     const { readChallenge } = require("../services/twoFactorService");
-    const id = readChallenge(req.body?.challenge);
-    return id ? `user:${id}` : `ip:${req.ip}`;
+    const decoded = readChallenge(req.body?.challenge);
+    return decoded ? `user:${decoded.id}` : `ip:${req.ip}`;
   },
   message: "Too many attempts. Please try again in 15 minutes.",
 });

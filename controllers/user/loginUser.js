@@ -58,7 +58,7 @@ const loginUser = asyncHandler(async (req, res) => {
   }
 
   // Second factor: no tokens yet, a challenge for POST /api/user/2fa/verify.
-  if (findUser.twoFactorEnabled) return res.json(challengeResponse(findUser));
+  if (findUser.twoFactorEnabled) return res.json(await challengeResponse(findUser));
 
   const session = await startSession(res, findUser, req);
 

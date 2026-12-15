@@ -3,6 +3,7 @@ const User = require("../../models/userModel");
 const audit = require("../../services/auditService");
 const { revokeAllSessions } = require("../../services/sessionService");
 const validateMongodbId = require("../../utils/validateMongodbId");
+const { mayManageUser, ADMIN_TARGET_FORBIDDEN } = require("../../utils/adminPermissions");
 
 const VALID_STATUSES = ["active", "pending", "blocked"];
 
@@ -30,6 +31,7 @@ const setUserStatus = asyncHandler(async (req, res) => {
     res.status(400);
     throw new Error("You can't change your own account status");
   }
+  if (!(await mayManageUser(req.user, id))) return res.status(403).json(ADMIN_TARGET_FORBIDDEN);
 
   const user = await User.findById(id).select("status isBlocked email");
   if (!user) {

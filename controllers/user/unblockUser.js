@@ -1,6 +1,7 @@
 const User = require("../../models/userModel");
 const asyncHandler = require("express-async-handler");
 const validateMongodbId = require("../../utils/validateMongodbId");
+const { mayManageUser, ADMIN_TARGET_FORBIDDEN } = require("../../utils/adminPermissions");
 const audit = require("../../services/auditService");
 
 /**
@@ -15,6 +16,7 @@ const audit = require("../../services/auditService");
 const unblockUser = asyncHandler(async (req, res) => {
   const { id } = req.params;
   validateMongodbId(id);
+  if (!(await mayManageUser(req.user, id))) return res.status(403).json(ADMIN_TARGET_FORBIDDEN);
   try {
     const unblock = await User.findByIdAndUpdate(
       id,

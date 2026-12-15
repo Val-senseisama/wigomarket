@@ -1229,7 +1229,9 @@ router.post("/2fa/setup", authMiddleware, setupTwoFactor);
  *     description: >
  *       Turns two-factor sign-in on and returns 10 recovery codes — show them
  *       once; each works once in place of an app code. Every other device is
- *       signed out.
+ *       signed out and the account's email is told. Needs the account password
+ *       or, for Google-only accounts (no password), a Google ID token from a
+ *       sign-in in the last 5 minutes.
  *     tags: [Auth]
  *     security:
  *       - bearerAuth: []
@@ -1242,6 +1244,8 @@ router.post("/2fa/setup", authMiddleware, setupTwoFactor);
  *             required: [code]
  *             properties:
  *               code: { type: string, example: "492039" }
+ *               password: { type: string, description: Required for accounts with a password }
+ *               idToken: { type: string, description: Fresh Firebase Google ID token; required for Google-only accounts }
  *     responses:
  *       200:
  *         description: On
@@ -1258,6 +1262,8 @@ router.post("/2fa/setup", authMiddleware, setupTwoFactor);
  *                     recoveryCodes: { type: array, items: { type: string, example: "3f9a1-c07be" } }
  *       400:
  *         description: Setup not started, or the code is wrong (`invalid_code`)
+ *       401:
+ *         description: Wrong password or stale Google sign-in (`reauth_failed`)
  *       409:
  *         description: Already on
  */
@@ -1324,7 +1330,10 @@ router.post("/2fa/disable", authMiddleware, twoFactorLimiter, disableTwoFactor);
  *       400:
  *         description: Neither code nor recoveryCode sent
  *       401:
- *         description: Wrong code (`invalid_code`) or the challenge expired (`challenge_expired`)
+ *         description: >
+ *           Wrong code (`invalid_code`), or the challenge is no longer valid
+ *           (`challenge_expired`): expired, already used, replaced by a newer
+ *           sign-in, issued before a password change, or burned after 5 wrong codes.
  *       403:
  *         description: Account blocked or inactive
  *       429:
@@ -2040,7 +2049,7 @@ router.delete("/me", authMiddleware, deleteMyAccount);
  *                     _id:
  *                       type: string
  *       403:
- *         description: Not an admin, or admin role not active
+ *         description: Not an admin with users.manage, or the target is an admin and the caller isn't a super admin
  *       404:
  *         description: User not found or already deleted
  *       409:
@@ -2088,6 +2097,8 @@ router.delete("/delete/:id", authMiddleware, isAdmin, can("users.manage"), delet
  *                   type: boolean
  *       400:
  *         description: Invalid MongoDB ID or database operation fails
+ *       403:
+ *         description: Not an admin with users.manage, or the target is an admin and the caller isn't a super admin
  */
 router.put("/block-user/:id", authMiddleware, isAdmin, can("users.manage"), blockUser);
 /**
@@ -2131,6 +2142,8 @@ router.put("/block-user/:id", authMiddleware, isAdmin, can("users.manage"), bloc
  *                   type: boolean
  *       400:
  *         description: Invalid MongoDB ID or database operation fails
+ *       403:
+ *         description: Not an admin with users.manage, or the target is an admin and the caller isn't a super admin
  */
 router.put("/unblock-user/:id", authMiddleware, isAdmin, can("users.manage"), unblockUser);
 /**

@@ -80,6 +80,11 @@ var userSchema = new mongoose.Schema(
       recoveryCodes: [String], // SHA-256 of each unused recovery code
       lastUsedStep: Number, // TOTP step of the last accepted code (no replay)
       enabledAt: Date,
+      // The live sign-in challenge (services/twoFactorService issueChallenge):
+      // a challenge is accepted only while its nonce matches, and the nonce is
+      // cleared on success or after too many wrong codes.
+      challengeNonce: String,
+      challengeAttempts: Number,
     },
 
     // Google sign-in accounts have no password (controllers/user/googleAuth).
