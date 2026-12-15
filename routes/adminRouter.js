@@ -15,7 +15,7 @@ const mongoose = require("mongoose");
 const AuditLog = require("../models/auditLogModel");
 const { containsFilter } = require("../utils/searchRegex");
 const { parseDateBound } = require("../utils/dateRange");
-const { authMiddleware, isAdmin } = require("../middleware/authMiddleware");
+const { authMiddleware, isAdmin, requirePermission: can } = require("../middleware/authMiddleware");
 const admin = require("../controllers/admin");
 const refunds = require("../controllers/refund/admin");
 const support = require("../controllers/support");
@@ -28,7 +28,9 @@ const {
 const router = express.Router();
 
 // All routes in this file require admin access.
-// isAdmin also enforces that the caller's activeRole === "admin".
+// isAdmin also enforces that the caller's activeRole === "admin" (and, in
+// production, two-factor sign-in). Each route then needs one permission of
+// the caller's adminRole — utils/adminPermissions.
 router.use(authMiddleware, isAdmin);
 
 // ── Dashboard ───────────────────────────────────────────────────────────────
@@ -105,7 +107,7 @@ router.use(authMiddleware, isAdmin);
  *       403:
  *         description: Not an admin
  */
-router.get("/overview", admin.getOverview);
+router.get("/overview", can("overview"), admin.getOverview);
 
 // ── User management ───────────────────────────────────────────────────────────
 
@@ -143,7 +145,7 @@ router.get("/overview", admin.getOverview);
  *       403:
  *         description: Not an admin
  */
-router.get("/users", admin.listUsers);
+router.get("/users", can("users.read"), admin.listUsers);
 /**
  * @swagger
  * /api/admin/users/{id}:
@@ -167,13 +169,19 @@ router.get("/users", admin.listUsers);
  *       404:
  *         description: Not found
  */
-router.get("/users/:id", admin.getUserDetail);
+router.get("/users/:id", can("users.read"), admin.getUserDetail);
 /**
  * @swagger
  * /api/admin/users/{id}/roles:
  *   put:
- *     summary: Replace a user's roles
- *     description: Overwrites the user's role array. Audited as admin.user_roles_updated.
+ *     summary: Replace a user's roles (super admin)
+ *     description: >
+ *       Overwrites the user's role array and, for admins, their `adminRole`
+ *       (super_admin, finance, support, moderator — see utils/adminPermissions).
+ *       `adminRole` is required when granting admin to someone without one, and
+ *       cleared when admin is removed. Removing admin or changing adminRole
+ *       signs the user out everywhere. Needs the users.roles permission
+ *       (super_admin). Audited as admin.user.roles_updated.
  *     tags: [Admin]
  *     security:
  *       - bearerAuth: []
@@ -193,11 +201,17 @@ router.get("/users/:id", admin.getUserDetail);
  *               roles:
  *                 type: array
  *                 items: { type: string, enum: [buyer, seller, dispatch, admin] }
+ *               adminRole:
+ *                 type: string
+ *                 enum: [super_admin, finance, support, moderator]
  *     responses:
  *       200:
  *         description: Success
  *       400:
- *         description: Empty or unknown roles, a malformed id, or removing your own admin role
+ *         description: >
+ *           Empty or unknown roles, unknown adminRole, admin granted without an
+ *           adminRole, a malformed id, or removing your own admin role or changing
+ *           your own adminRole
  *       401:
  *         description: Not authenticated
  *       403:
@@ -205,7 +219,7 @@ router.get("/users/:id", admin.getUserDetail);
  *       404:
  *         description: Not found
  */
-router.put("/users/:id/roles", admin.updateUserRoles);
+router.put("/users/:id/roles", can("users.roles"), admin.updateUserRoles);
 /**
  * @swagger
  * /api/admin/users/{id}/status:
@@ -245,7 +259,7 @@ router.put("/users/:id/roles", admin.updateUserRoles);
  *       404:
  *         description: Not found
  */
-router.put("/users/:id/status", admin.setUserStatus);
+router.put("/users/:id/status", can("users.manage"), admin.setUserStatus);
 
 // ── Dispatch (rider) management ────────────────────────────────────────────────
 
@@ -279,7 +293,7 @@ router.put("/users/:id/status", admin.setUserStatus);
  *       403:
  *         description: Not an admin
  */
-router.get("/dispatch-profiles", admin.listDispatchProfiles);
+router.get("/dispatch-profiles", can("dispatch.read"), admin.listDispatchProfiles);
 
 /**
  * @swagger
@@ -310,7 +324,7 @@ router.get("/dispatch-profiles", admin.listDispatchProfiles);
  *       404:
  *         description: Not found
  */
-router.get("/dispatch-profiles/:id", admin.getDispatchProfile);
+router.get("/dispatch-profiles/:id", can("dispatch.read"), admin.getDispatchProfile);
 /**
  * @swagger
  * /api/admin/dispatch-profiles/{id}/approve:
@@ -335,7 +349,7 @@ router.get("/dispatch-profiles/:id", admin.getDispatchProfile);
  *       404:
  *         description: Not found
  */
-router.put("/dispatch-profiles/:id/approve", admin.approveDispatchProfile);
+router.put("/dispatch-profiles/:id/approve", can("dispatch.manage"), admin.approveDispatchProfile);
 /**
  * @swagger
  * /api/admin/dispatch-profiles/{id}/reject:
@@ -370,7 +384,7 @@ router.put("/dispatch-profiles/:id/approve", admin.approveDispatchProfile);
  *       404:
  *         description: Not found
  */
-router.put("/dispatch-profiles/:id/reject", admin.rejectDispatchProfile);
+router.put("/dispatch-profiles/:id/reject", can("dispatch.manage"), admin.rejectDispatchProfile);
 /**
  * @swagger
  * /api/admin/dispatch-profiles/{id}/suspend:
@@ -404,7 +418,7 @@ router.put("/dispatch-profiles/:id/reject", admin.rejectDispatchProfile);
  *       404:
  *         description: Not found
  */
-router.put("/dispatch-profiles/:id/suspend", admin.suspendDispatchProfile);
+router.put("/dispatch-profiles/:id/suspend", can("dispatch.manage"), admin.suspendDispatchProfile);
 /**
  * @swagger
  * /api/admin/dispatch-profiles/{id}/documents/{docType}/verify:
@@ -445,7 +459,7 @@ router.put("/dispatch-profiles/:id/suspend", admin.suspendDispatchProfile);
  */
 router.put(
   "/dispatch-profiles/:id/documents/:docType/verify",
-  admin.verifyDispatchDocument,
+  can("dispatch.manage"), admin.verifyDispatchDocument,
 );
 
 // ── Store management ──────────────────────────────────────────────────────────
@@ -479,7 +493,7 @@ router.put(
  *       403:
  *         description: Not an admin
  */
-router.get("/stores", admin.listStores);
+router.get("/stores", can("stores.read"), admin.listStores);
 
 /**
  * @swagger
@@ -531,7 +545,7 @@ router.get("/stores", admin.listStores);
  *       404:
  *         description: Not found
  */
-router.get("/stores/:id", admin.getStoreDetail);
+router.get("/stores/:id", can("stores.read"), admin.getStoreDetail);
 /**
  * @swagger
  * /api/admin/stores/{id}/status:
@@ -567,7 +581,7 @@ router.get("/stores/:id", admin.getStoreDetail);
  *       404:
  *         description: Not found
  */
-router.put("/stores/:id/status", admin.setStoreStatus);
+router.put("/stores/:id/status", can("stores.manage"), admin.setStoreStatus);
 
 // ── Order management ──────────────────────────────────────────────────────────
 
@@ -611,7 +625,7 @@ router.put("/stores/:id/status", admin.setStoreStatus);
  *       400:
  *         description: Unknown `category` or `status` value, unparseable `dateFrom`/`dateTo`, `dateFrom` after `dateTo`, or a malformed `store`/`buyer` id
  */
-router.get("/orders", admin.listOrders);
+router.get("/orders", can("orders.read"), admin.listOrders);
 
 /**
  * @swagger
@@ -636,7 +650,7 @@ router.get("/orders", admin.listOrders);
  *       404:
  *         description: Order not found
  */
-router.get("/orders/:id", admin.getOrderDetail);
+router.get("/orders/:id", can("orders.read"), admin.getOrderDetail);
 
 /**
  * @swagger
@@ -675,7 +689,7 @@ router.get("/orders/:id", admin.getOrderDetail);
  *       404:
  *         description: Order not found
  */
-router.post("/orders/:id/contact", admin.contactCustomer);
+router.post("/orders/:id/contact", can("orders.manage"), admin.contactCustomer);
 
 // ── Wallet management ─────────────────────────────────────────────────────────
 
@@ -709,7 +723,7 @@ router.post("/orders/:id/contact", admin.contactCustomer);
  *       403:
  *         description: Not an admin
  */
-router.get("/wallets", admin.listWallets);
+router.get("/wallets", can("finance.read"), admin.listWallets);
 /**
  * @swagger
  * /api/admin/wallets/{id}/status:
@@ -747,7 +761,7 @@ router.get("/wallets", admin.listWallets);
  *       404:
  *         description: Not found
  */
-router.put("/wallets/:id/status", admin.setWalletStatus);
+router.put("/wallets/:id/status", can("finance.manage"), admin.setWalletStatus);
 /**
  * @swagger
  * /api/admin/wallets/{id}/limits:
@@ -785,7 +799,7 @@ router.put("/wallets/:id/status", admin.setWalletStatus);
  *       404:
  *         description: Not found
  */
-router.put("/wallets/:id/limits", admin.updateWalletLimits);
+router.put("/wallets/:id/limits", can("finance.manage"), admin.updateWalletLimits);
 
 // ── Withdrawals (handlers shared with the wallet flow) ─────────────────────────
 
@@ -826,7 +840,7 @@ router.put("/wallets/:id/limits", admin.updateWalletLimits);
  *       403:
  *         description: Not an admin
  */
-router.get("/transactions", admin.listTransactions);
+router.get("/transactions", can("finance.read"), admin.listTransactions);
 
 /**
  * @swagger
@@ -856,7 +870,7 @@ router.get("/transactions", admin.listTransactions);
  *       404:
  *         description: Not found
  */
-router.get("/transactions/:transactionId", admin.getTransaction);
+router.get("/transactions/:transactionId", can("finance.read"), admin.getTransaction);
 
 // ── Finance operations ───────────────────────────────────────────────────────
 
@@ -899,7 +913,7 @@ router.get("/transactions/:transactionId", admin.getTransaction);
  *       403:
  *         description: Not an admin
  */
-router.post("/transactions/:transactionId/reverse", admin.reverseTransaction);
+router.post("/transactions/:transactionId/reverse", can("finance.manage"), admin.reverseTransaction);
 
 /**
  * @swagger
@@ -927,7 +941,7 @@ router.post("/transactions/:transactionId/reverse", admin.reverseTransaction);
  *       403:
  *         description: Not an admin
  */
-router.get("/wallets/:id", admin.getWallet);
+router.get("/wallets/:id", can("finance.read"), admin.getWallet);
 
 /**
  * @swagger
@@ -974,7 +988,7 @@ router.get("/wallets/:id", admin.getWallet);
  *       403:
  *         description: Not an admin
  */
-router.post("/wallets/:id/adjustments", admin.adjustWallet);
+router.post("/wallets/:id/adjustments", can("finance.manage"), admin.adjustWallet);
 
 /**
  * @swagger
@@ -1001,7 +1015,7 @@ router.post("/wallets/:id/adjustments", admin.adjustWallet);
  *       403:
  *         description: Not an admin
  */
-router.post("/wallets/:id/reconcile", admin.reconcileWallet);
+router.post("/wallets/:id/reconcile", can("finance.manage"), admin.reconcileWallet);
 
 /**
  * @swagger
@@ -1027,7 +1041,7 @@ router.post("/wallets/:id/reconcile", admin.reconcileWallet);
  *       403:
  *         description: Not an admin
  */
-router.get("/wallet-drifts", admin.listWalletDrifts);
+router.get("/wallet-drifts", can("finance.read"), admin.listWalletDrifts);
 
 /**
  * @swagger
@@ -1066,7 +1080,7 @@ router.get("/wallet-drifts", admin.listWalletDrifts);
  *       403:
  *         description: Not an admin
  */
-router.put("/wallet-drifts/:id", admin.updateWalletDrift);
+router.put("/wallet-drifts/:id", can("finance.manage"), admin.updateWalletDrift);
 
 /**
  * @swagger
@@ -1097,7 +1111,7 @@ router.put("/wallet-drifts/:id", admin.updateWalletDrift);
  *       403:
  *         description: Not an admin
  */
-router.get("/withdrawals", admin.listWithdrawals);
+router.get("/withdrawals", can("finance.read"), admin.listWithdrawals);
 
 /**
  * @swagger
@@ -1127,7 +1141,7 @@ router.get("/withdrawals", admin.listWithdrawals);
  *       403:
  *         description: Not an admin
  */
-router.post("/withdrawals/:transactionId/recheck", admin.recheckWithdrawal);
+router.post("/withdrawals/:transactionId/recheck", can("finance.manage"), admin.recheckWithdrawal);
 
 /**
  * @swagger
@@ -1155,7 +1169,7 @@ router.post("/withdrawals/:transactionId/recheck", admin.recheckWithdrawal);
  *       403:
  *         description: Not an admin
  */
-router.get("/bill-payments", admin.listBillPayments);
+router.get("/bill-payments", can("finance.read"), admin.listBillPayments);
 
 // ── Verification ─────────────────────────────────────────────────────────────
 
@@ -1181,7 +1195,7 @@ router.get("/bill-payments", admin.listBillPayments);
  *       403:
  *         description: Not an admin
  */
-router.get("/verifications", admin.getVerificationSummary);
+router.get("/verifications", can("verifications.read"), admin.getVerificationSummary);
 
 /**
  * @swagger
@@ -1209,7 +1223,7 @@ router.get("/verifications", admin.getVerificationSummary);
  *       403:
  *         description: Not an admin
  */
-router.get("/bank-accounts", admin.listBankAccounts);
+router.get("/bank-accounts", can("finance.read"), admin.listBankAccounts);
 
 /**
  * @swagger
@@ -1242,7 +1256,7 @@ router.get("/bank-accounts", admin.listBankAccounts);
  *       403:
  *         description: Not an admin
  */
-router.post("/wallets/:id/bank-accounts/:accountId/resolve", admin.resolveBankAccount);
+router.post("/wallets/:id/bank-accounts/:accountId/resolve", can("finance.manage"), admin.resolveBankAccount);
 
 /**
  * @swagger
@@ -1282,7 +1296,7 @@ router.post("/wallets/:id/bank-accounts/:accountId/resolve", admin.resolveBankAc
  *       403:
  *         description: Not an admin
  */
-router.put("/wallets/:id/bank-accounts/:accountId/verification", admin.setBankAccountVerification);
+router.put("/wallets/:id/bank-accounts/:accountId/verification", can("finance.manage"), admin.setBankAccountVerification);
 
 // ── Moderation ───────────────────────────────────────────────────────────────
 
@@ -1311,7 +1325,7 @@ router.put("/wallets/:id/bank-accounts/:accountId/verification", admin.setBankAc
  *       403:
  *         description: Not an admin
  */
-router.get("/products", admin.listProducts);
+router.get("/products", can("catalog.manage"), admin.listProducts);
 
 /**
  * @swagger
@@ -1351,7 +1365,7 @@ router.get("/products", admin.listProducts);
  *       403:
  *         description: Not an admin
  */
-router.put("/products/:id/moderation", admin.setProductModeration);
+router.put("/products/:id/moderation", can("catalog.manage"), admin.setProductModeration);
 
 /**
  * @swagger
@@ -1381,7 +1395,7 @@ router.put("/products/:id/moderation", admin.setProductModeration);
  *       403:
  *         description: Not an admin
  */
-router.get("/reviews/:kind", admin.listReviews);
+router.get("/reviews/:kind", can("catalog.manage"), admin.listReviews);
 
 /**
  * @swagger
@@ -1418,7 +1432,7 @@ router.get("/reviews/:kind", admin.listReviews);
  *       403:
  *         description: Not an admin
  */
-router.put("/reviews/:kind/:id/status", admin.setReviewStatus);
+router.put("/reviews/:kind/:id/status", can("catalog.manage"), admin.setReviewStatus);
 
 /**
  * @swagger
@@ -1439,11 +1453,11 @@ router.put("/reviews/:kind/:id/status", admin.setReviewStatus);
  *       403:
  *         description: Not an admin
  */
-router.get("/categories", admin.listCategories);
+router.get("/categories", can("catalog.manage"), admin.listCategories);
 
-router.get("/withdrawals/pending", getPendingWithdrawals);
-router.post("/withdrawals/:transactionId/process", processWithdrawal);
-router.get("/withdrawals/stats", getWithdrawalStats);
+router.get("/withdrawals/pending", can("finance.read"), getPendingWithdrawals);
+router.post("/withdrawals/:transactionId/process", can("finance.manage"), processWithdrawal);
+router.get("/withdrawals/stats", can("finance.read"), getWithdrawalStats);
 
 // ── Support requests ────────────────────────────────────────────────────────
 
@@ -1486,7 +1500,7 @@ router.get("/withdrawals/stats", getWithdrawalStats);
  *       403:
  *         description: Not an admin
  */
-router.get("/support-requests", support.listSupportRequests);
+router.get("/support-requests", can("support.read"), support.listSupportRequests);
 
 /**
  * @swagger
@@ -1534,7 +1548,7 @@ router.get("/support-requests", support.listSupportRequests);
  *       404:
  *         description: Support request not found
  */
-router.put("/support-requests/:reference", support.updateSupportRequest);
+router.put("/support-requests/:reference", can("support.manage"), support.updateSupportRequest);
 
 // ── Refund requests ─────────────────────────────────────────────────────────
 
@@ -1599,7 +1613,7 @@ router.put("/support-requests/:reference", support.updateSupportRequest);
  *       400:
  *         description: Invalid status
  */
-router.get("/refund-requests", refunds.listRefundRequests);
+router.get("/refund-requests", can("refunds.read"), refunds.listRefundRequests);
 
 /**
  * @swagger
@@ -1631,7 +1645,7 @@ router.get("/refund-requests", refunds.listRefundRequests);
  *       404:
  *         description: Not found
  */
-router.get("/refund-requests/:id", refunds.getRefundRequest);
+router.get("/refund-requests/:id", can("refunds.read"), refunds.getRefundRequest);
 
 /**
  * @swagger
@@ -1681,7 +1695,7 @@ router.get("/refund-requests/:id", refunds.getRefundRequest);
  *       409:
  *         description: Not escalated
  */
-router.post("/refund-requests/:id/decision", refunds.decideRefundRequest);
+router.post("/refund-requests/:id/decision", can("refunds.manage"), refunds.decideRefundRequest);
 
 /**
  * @swagger
@@ -1734,7 +1748,7 @@ router.post("/refund-requests/:id/decision", refunds.decideRefundRequest);
  *       409:
  *         description: Wrong state for that outcome, or the payment provider already confirmed the refund
  */
-router.post("/refund-requests/:id/resolve", refunds.resolveRefundRequest);
+router.post("/refund-requests/:id/resolve", can("refunds.manage"), refunds.resolveRefundRequest);
 
 // ── Audit logs ────────────────────────────────────────────────────────────────
 
@@ -1853,7 +1867,7 @@ const LEVEL_SETS = {
  */
 router.get(
   "/audit-logs",
-  asyncHandler(async (req, res) => {
+  can("system.read"), asyncHandler(async (req, res) => {
     const {
       action,
       userId,
@@ -1938,7 +1952,7 @@ router.get(
  */
 router.get(
   "/audit-logs/summary",
-  asyncHandler(async (req, res) => {
+  can("system.read"), asyncHandler(async (req, res) => {
     const since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
 
     const [byAction, byStatus, byResource] = await Promise.all([
@@ -1995,7 +2009,7 @@ router.get(
  */
 router.get(
   "/audit-logs/:id",
-  asyncHandler(async (req, res) => {
+  can("system.read"), asyncHandler(async (req, res) => {
     const log = await AuditLog.findById(req.params.id).lean();
     if (!log) {
       return res.status(404).json({ success: false, message: "Log entry not found" });
@@ -2067,7 +2081,7 @@ router.get(
  */
 router.get(
   "/app-logs",
-  asyncHandler(async (req, res) => {
+  can("system.read"), asyncHandler(async (req, res) => {
     const {
       level = "info",
       requestId,
@@ -2161,7 +2175,7 @@ router.get(
  *       403:
  *         description: Not an admin
  */
-router.get("/app-logs/tail", (req, res) => {
+router.get("/app-logs/tail", can("system.read"), (req, res) => {
   // SSE headers
   res.setHeader("Content-Type", "text/event-stream");
   res.setHeader("Cache-Control", "no-cache");

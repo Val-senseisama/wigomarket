@@ -28,7 +28,7 @@ const Transaction = require("../models/transactionModel");
 const User = require("../models/userModel");
 const Wallet = require("../models/walletModel");
 const { WITHDRAWAL, amountsOf } = require("../services/withdrawalPayoutService");
-const { authMiddleware, isAdmin } = require("../middleware/authMiddleware");
+const { authMiddleware, isAdmin, requirePermission: can } = require("../middleware/authMiddleware");
 
 /**
  * @swagger
@@ -1145,7 +1145,7 @@ router.get("/transactions", authMiddleware, getTransactionHistory);
  *       403:
  *         description: Admin access required
  */
-router.get("/transactions/vat-summary", authMiddleware, isAdmin, getVATSummary);
+router.get("/transactions/vat-summary", authMiddleware, isAdmin, can("finance.read"), getVATSummary);
 
 /**
  * @swagger
@@ -1204,7 +1204,7 @@ router.get("/transactions/vat-summary", authMiddleware, isAdmin, getVATSummary);
  *       403:
  *         description: Admin access required
  */
-router.post("/transactions/:transactionId/reverse", authMiddleware, isAdmin, reverseTransaction);
+router.post("/transactions/:transactionId/reverse", authMiddleware, isAdmin, can("finance.manage"), reverseTransaction);
 
 // Admin Withdrawal Management Routes
 

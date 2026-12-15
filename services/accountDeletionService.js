@@ -105,8 +105,11 @@ const anonymiseAccount = async (user) => {
       cart: [],
       savedAddresses: [],
       fcmTokens: [],
+      twoFactorEnabled: false,
     },
     $unset: {
+      twoFactor: 1,
+      adminRole: 1,
       mobile: 1,
       firebaseUid: 1,
       pendingEmail: 1,

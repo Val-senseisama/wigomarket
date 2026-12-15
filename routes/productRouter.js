@@ -20,12 +20,7 @@ const {
   getProductReviews,
   createProductReview,
 } = require("../controllers/productController");
-const {
-  authMiddleware,
-  optionalAuthMiddleware,
-  isSeller,
-  isAdmin,
-} = require("../middleware/authMiddleware");
+const { authMiddleware, optionalAuthMiddleware, isSeller, isAdmin, requirePermission: can } = require("../middleware/authMiddleware");
 const router = express.Router();
 
 /**
@@ -476,7 +471,7 @@ const router = express.Router();
  *       409:
  *         description: Category already exists
  */
-router.post("/create-category", authMiddleware, isAdmin, createProductCategory);
+router.post("/create-category", authMiddleware, isAdmin, can("catalog.manage"), createProductCategory);
 /**
  * @swagger
  * /api/product/update-category:
@@ -548,7 +543,7 @@ router.post("/create-category", authMiddleware, isAdmin, createProductCategory);
  *       404:
  *         description: Category not found
  */
-router.put("/update-category", authMiddleware, isAdmin, updateProductCategory)
+router.put("/update-category", authMiddleware, isAdmin, can("catalog.manage"), updateProductCategory)
 /**
  * @swagger
  * /api/product/create-product:
@@ -1224,7 +1219,7 @@ router.put("/:id", authMiddleware, isSeller, updateProduct);
 *       409:
 *         description: The category still has products or subcategories (counts in data)
 */
-router.delete("/category", authMiddleware, isAdmin, deleteProductCategory); // Delete product category
+router.delete("/category", authMiddleware, isAdmin, can("catalog.manage"), deleteProductCategory); // Delete product category
 
 /**
  * @swagger

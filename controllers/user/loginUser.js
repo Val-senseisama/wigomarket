@@ -2,12 +2,16 @@ const User = require("../../models/userModel");
 const asyncHandler = require("express-async-handler");
 const Validate = require("../../Helpers/Validate");
 const { startSession } = require("../../services/sessionService");
+const { challengeResponse } = require("../../services/twoFactorService");
 
 /**
  * @function loginUser
  * @description Signs in with email + password and starts a session for this
  * device. Web clients get the refresh token as an HTTP-only cookie; mobile
  * clients store the one in the body.
+ *
+ * With two-factor sign-in on, the answer is `{ twoFactorRequired: true,
+ * challenge }` instead of tokens; finish with POST /api/user/2fa/verify.
  *
  * Only active accounts get tokens. An unverified account gets 403
  * `email_unverified` so the client can offer POST /api/user/resend-verification.
@@ -29,7 +33,7 @@ const loginUser = asyncHandler(async (req, res) => {
 
   const findUser = await User.findOne(
     { email },
-    { password: 1, status: 1, isBlocked: 1, role: 1, activeRole: 1, passwordChangedAt: 1, _id: 1 },
+    { password: 1, status: 1, isBlocked: 1, role: 1, activeRole: 1, passwordChangedAt: 1, twoFactorEnabled: 1, _id: 1 },
   );
 
   // 401, not a thrown error: the global handler reported this as a 500.
@@ -52,6 +56,9 @@ const loginUser = asyncHandler(async (req, res) => {
   if (findUser.status !== "active") {
     return res.status(403).json({ success: false, code: "account_inactive", message: "Account is not active" });
   }
+
+  // Second factor: no tokens yet, a challenge for POST /api/user/2fa/verify.
+  if (findUser.twoFactorEnabled) return res.json(challengeResponse(findUser));
 
   const session = await startSession(res, findUser, req);
 

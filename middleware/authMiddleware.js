@@ -2,6 +2,8 @@ const User = require("../models/userModel");
 const asyncHandler = require("express-async-handler");
 const Store = require("../models/storeModel");
 const { verifyAccessToken, isSessionLive } = require("../services/sessionService");
+const { hasPermission } = require("../utils/adminPermissions");
+const appConfig = require("../config/appConfig");
 
 /**
  * Every failure path here sets an explicit status before throwing. The global
@@ -164,9 +166,32 @@ const isAdmin = asyncHandler(async (req, res, next) => {
     throw new Error("Switch to your admin role to access this resource");
   }
 
+  // Admin power behind a password alone is one phishing email away.
+  if (appConfig.admin.require2fa && !req.user.twoFactorEnabled) {
+    return res.status(403).json({
+      success: false,
+      code: "2fa_setup_required",
+      message: "Turn on two-factor sign-in (POST /api/user/2fa/setup) to use admin features",
+    });
+  }
+
   next();
 });
+
+/**
+ * Gate an admin endpoint on one permission of the caller's adminRole
+ * (utils/adminPermissions). Use after isAdmin.
+ */
+const requirePermission = (permission) => (req, res, next) => {
+  if (hasPermission(req.user, permission)) return next();
+  return res.status(403).json({
+    success: false,
+    code: "permission_denied",
+    message: `Your admin role (${req.user?.adminRole || "none"}) cannot do this (${permission})`,
+  });
+};
 module.exports = {
+  requirePermission,
   authMiddleware,
   optionalAuthMiddleware,
   isAdmin,

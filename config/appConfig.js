@@ -54,6 +54,16 @@ const appConfig = {
     checkoutGraceMinutes: Number(process.env.CHECKOUT_GRACE_MINUTES || 30),
   },
 
+  // Admin access
+  admin: {
+    // Admin endpoints need two-factor sign-in turned on for the account.
+    // ADMIN_REQUIRE_2FA=true|false overrides; by default on in production.
+    get require2fa() {
+      if (process.env.ADMIN_REQUIRE_2FA !== undefined) return process.env.ADMIN_REQUIRE_2FA === "true";
+      return process.env.NODE_ENV === "production";
+    },
+  },
+
   // Payment Configuration
   payment: {
     // The provider new checkouts, payouts and bank lookups go to. Existing

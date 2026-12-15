@@ -4,6 +4,7 @@ const asyncHandler = require("express-async-handler");
 const Validate = require("../../Helpers/Validate");
 const audit = require("../../services/auditService");
 const { startSession, revokeAllSessions } = require("../../services/sessionService");
+const { challengeResponse } = require("../../services/twoFactorService");
 
 /**
  * @function googleAuth
@@ -119,6 +120,10 @@ const googleAuth = asyncHandler(async (req, res) => {
       metadata: { provider: "google" },
     });
   }
+
+  // Google is the first factor only: an account with two-factor on still
+  // needs its code (POST /api/user/2fa/verify).
+  if (user.twoFactorEnabled) return res.json(challengeResponse(user));
 
   const session = await startSession(res, user, req);
 

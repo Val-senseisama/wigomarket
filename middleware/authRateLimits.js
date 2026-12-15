@@ -79,7 +79,25 @@ const codeSendLimiter = limiter({
   message: "Too many codes requested. Please try again in an hour.",
 });
 
+/**
+ * Two-factor code checks per account: the user from the sign-in challenge,
+ * or the signed-in user. Failed attempts only.
+ */
+const twoFactorLimiter = limiter({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  skipSuccessfulRequests: true,
+  keyGenerator: (req) => {
+    if (req.user?._id) return `user:${req.user._id}`;
+    const { readChallenge } = require("../services/twoFactorService");
+    const id = readChallenge(req.body?.challenge);
+    return id ? `user:${id}` : `ip:${req.ip}`;
+  },
+  message: "Too many attempts. Please try again in 15 minutes.",
+});
+
 module.exports = {
+  twoFactorLimiter,
   loginLimiter: [loginClientLimiter, loginAccountLimiter],
   codeCheckLimiter,
   codeSendLimiter,

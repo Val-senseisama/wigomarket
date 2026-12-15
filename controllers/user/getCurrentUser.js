@@ -14,6 +14,8 @@ const Wallet = require("../../models/walletModel");
 const uniqid = require("uniqid");
 const { ThrowError, MakeID } = require("../../Helpers/Helpers");
 const { serializeNextOfKin } = require("../../utils/nextOfKin");
+const { permissionsOf } = require("../../utils/adminPermissions");
+const appConfig = require("../../config/appConfig");
 
 /**
  * @function getCurrentUser
@@ -98,6 +100,15 @@ const getCurrentUser = asyncHandler(async (req, res) => {
           isAdmin: user.role.includes("admin"),
           isBuyer: user.role.includes("buyer"),
         },
+        twoFactorEnabled: Boolean(user.twoFactorEnabled),
+        ...(user.role.includes("admin") && {
+          admin: {
+            adminRole: user.adminRole || null,
+            permissions: permissionsOf(user),
+            // Admin endpoints answer 403 2fa_setup_required until it is on.
+            twoFactorRequired: appConfig.admin.require2fa,
+          },
+        }),
       },
     });
   } catch (error) {

@@ -20,7 +20,7 @@ const {
   escalateRefundRequest,
   withdrawRefundRequest,
 } = require("../controllers/refund/buyer");
-const { authMiddleware, isAdmin } = require("../middleware/authMiddleware");
+const { authMiddleware, isAdmin, requirePermission: can } = require("../middleware/authMiddleware");
 const router = express.Router();
 
 /**
@@ -953,7 +953,7 @@ router.post("/:id/cancel", authMiddleware, cancelOrder);
  *       422:
  *         description: Illegal transition
  */
-router.put("/:id/status", authMiddleware, isAdmin, updateOrderStatus);
+router.put("/:id/status", authMiddleware, isAdmin, can("orders.manage"), updateOrderStatus);
 
 /**
  * @swagger

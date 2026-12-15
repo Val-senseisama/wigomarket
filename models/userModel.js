@@ -8,6 +8,7 @@ const { normalizeVehicleType } = require("../utils/vehicleType");
 // those must `.select(User.SECRET_FIELDS_EXCLUSION)` instead.
 const SECRET_FIELDS = [
   "password",
+  "twoFactor",
   "refreshToken",
   "passwordRefreshToken",
   "passwordResetToken",
@@ -60,6 +61,25 @@ var userSchema = new mongoose.Schema(
       type: String,
       enum: ["seller", "buyer", "dispatch", "admin"],
       default: "buyer", // Default active role
+    },
+    // What an admin may do (utils/adminPermissions). Only meaningful with the
+    // "admin" role.
+    adminRole: {
+      type: String,
+      enum: ["super_admin", "finance", "support", "moderator"],
+    },
+    // Two-factor sign-in (services/twoFactorService). The flag is public to the
+    // account; the secrets are not (SECRET_FIELDS).
+    twoFactorEnabled: {
+      type: Boolean,
+      default: false,
+    },
+    twoFactor: {
+      secret: String, // AES-256-GCM encrypted TOTP secret
+      pendingSecret: String, // encrypted, during setup until confirmed
+      recoveryCodes: [String], // SHA-256 of each unused recovery code
+      lastUsedStep: Number, // TOTP step of the last accepted code (no replay)
+      enabledAt: Date,
     },
 
     // Google sign-in accounts have no password (controllers/user/googleAuth).

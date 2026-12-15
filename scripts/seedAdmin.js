@@ -3,9 +3,11 @@ const { dbConnect, dbDisconnect } = require("../config/dbConnect");
 const User = require("../models/userModel");
 
 /**
- * Promote an existing user to admin by email.
+ * Promote an existing user to super admin by email.
  *
- * Adds "admin" to the user's role array (deduped). The user keeps their current
+ * Adds "admin" to the user's role array (deduped) and sets adminRole
+ * "super_admin" (utils/adminPermissions). Re-run it for an admin created
+ * before admin roles existed. The user keeps their current
  * activeRole — admin endpoints require switching into admin mode explicitly via
  * PUT /api/user/change-role { "role": "admin" }.
  *
@@ -33,8 +35,8 @@ const seedAdmin = async () => {
     process.exit(1);
   }
 
-  if (user.role.includes("admin")) {
-    console.log(`ℹ️  ${email} is already an admin. No changes made.`);
+  if (user.role.includes("admin") && user.adminRole === "super_admin") {
+    console.log(`ℹ️  ${email} is already a super admin. No changes made.`);
     await dbDisconnect();
     process.exit(0);
   }
@@ -45,13 +47,15 @@ const seedAdmin = async () => {
     user._id,
     {
       role: [...new Set([...user.role, "admin"])],
+      adminRole: "super_admin",
       // Ensure the account is usable (authMiddleware blocks non-active accounts)
       status: "active",
     },
     { new: true },
   );
 
-  console.log(`✅ ${email} promoted to admin. Roles: ${updated.role.join(", ")}`);
+  console.log(`✅ ${email} promoted to super admin. Roles: ${updated.role.join(", ")}`);
+  console.log("ℹ️  In production, admin endpoints also need two-factor sign-in: POST /api/user/2fa/setup.");
   console.log(
     'ℹ️  To use admin endpoints, log in then PUT /api/user/change-role { "role": "admin" }.',
   );

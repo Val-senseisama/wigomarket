@@ -31,11 +31,17 @@ const {
   updatePassword,
   verifyResetToken,
 } = require("../controllers/user");
-const { authMiddleware, isAdmin } = require("../middleware/authMiddleware");
+const { authMiddleware, isAdmin, requirePermission: can } = require("../middleware/authMiddleware");
 const { setCartSelection } = require("../controllers/user/cartHandlers");
 const resendVerification = require("../controllers/user/resendVerification");
 const { listMySessions, revokeMySession, revokeOtherSessions } = require("../controllers/user/sessions");
-const { loginLimiter, codeCheckLimiter, codeSendLimiter } = require("../middleware/authRateLimits");
+const { loginLimiter, codeCheckLimiter, codeSendLimiter, twoFactorLimiter } = require("../middleware/authRateLimits");
+const {
+  setupTwoFactor,
+  enableTwoFactor,
+  disableTwoFactor,
+  verifyTwoFactorLogin,
+} = require("../controllers/user/twoFactor");
 const rateLimit = require("express-rate-limit");
 const router = express.Router();
 
@@ -738,6 +744,11 @@ router.put("/reset-password", resetPassword);
  *       email gets 403 with `code: "email_unverified"`; send the user to the
  *       verification screen and offer POST /api/user/resend-verification.
  *
+ *       **Two-factor sign-in:** when the account has it on, the 200 answer is
+ *       `{ success: true, twoFactorRequired: true, challenge, challengeExpiresAt }`
+ *       with no tokens. Ask for the authenticator code and finish with
+ *       POST /api/user/2fa/verify.
+ *
  *       Failed attempts are rate limited per 15 minutes: 10 per email from one
  *       client IP, 50 per email in total (429). (Client IPs are only told apart
  *       when the server's TRUST_PROXY is set.)
@@ -868,7 +879,7 @@ router.post("/login", loginLimiter, loginUser);
  */
 // Admin only: it lists every account's name, phone number and roles, and was
 // previously open to anyone.
-router.get("/all-users", authMiddleware, isAdmin, getAllUsers);
+router.get("/all-users", authMiddleware, isAdmin, can("users.read"), getAllUsers);
 /**
  * @swagger
  * /api/user/status-users:
@@ -919,7 +930,7 @@ router.get("/all-users", authMiddleware, isAdmin, getAllUsers);
  *       400:
  *         description: Invalid status value
  */
-router.get("/status-users", authMiddleware, isAdmin, getUsersByStatus);
+router.get("/status-users", authMiddleware, isAdmin, can("users.read"), getUsersByStatus);
 /**
  * @swagger
  * /api/user/refresh:
@@ -1179,6 +1190,147 @@ router.delete("/sessions", authMiddleware, revokeOtherSessions);
  *         description: No live session with that id on this account
  */
 router.delete("/sessions/:sessionId", authMiddleware, revokeMySession);
+/**
+ * @swagger
+ * /api/user/2fa/setup:
+ *   post:
+ *     summary: Start turning on two-factor sign-in
+ *     description: >
+ *       Returns a new authenticator-app secret (`secret` to type in, `otpauthUrl`
+ *       for a QR code). Nothing changes until a code from the app is confirmed
+ *       with POST /api/user/2fa/enable. Required for admins in production: admin
+ *       endpoints answer 403 `2fa_setup_required` until it is on.
+ *     tags: [Auth]
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Secret issued
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success: { type: boolean }
+ *                 data:
+ *                   type: object
+ *                   properties:
+ *                     secret: { type: string, example: "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP" }
+ *                     otpauthUrl: { type: string, example: "otpauth://totp/WigoMarket%3Aada%40example.com?secret=JBSW...&issuer=WigoMarket" }
+ *       409:
+ *         description: Already on
+ */
+router.post("/2fa/setup", authMiddleware, setupTwoFactor);
+/**
+ * @swagger
+ * /api/user/2fa/enable:
+ *   post:
+ *     summary: Confirm two-factor setup with a code
+ *     description: >
+ *       Turns two-factor sign-in on and returns 10 recovery codes — show them
+ *       once; each works once in place of an app code. Every other device is
+ *       signed out.
+ *     tags: [Auth]
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [code]
+ *             properties:
+ *               code: { type: string, example: "492039" }
+ *     responses:
+ *       200:
+ *         description: On
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success: { type: boolean }
+ *                 message: { type: string }
+ *                 data:
+ *                   type: object
+ *                   properties:
+ *                     recoveryCodes: { type: array, items: { type: string, example: "3f9a1-c07be" } }
+ *       400:
+ *         description: Setup not started, or the code is wrong (`invalid_code`)
+ *       409:
+ *         description: Already on
+ */
+router.post("/2fa/enable", authMiddleware, twoFactorLimiter, enableTwoFactor);
+/**
+ * @swagger
+ * /api/user/2fa/disable:
+ *   post:
+ *     summary: Turn two-factor sign-in off
+ *     description: Needs a current app code (or a recovery code) and, for password accounts, the password.
+ *     tags: [Auth]
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               code: { type: string }
+ *               recoveryCode: { type: string }
+ *               password: { type: string, format: password }
+ *     responses:
+ *       200:
+ *         description: Off
+ *       400:
+ *         description: Wrong code (`invalid_code`)
+ *       401:
+ *         description: Wrong password
+ *       409:
+ *         description: Not on
+ */
+router.post("/2fa/disable", authMiddleware, twoFactorLimiter, disableTwoFactor);
+/**
+ * @swagger
+ * /api/user/2fa/verify:
+ *   post:
+ *     summary: Second step of signing in
+ *     description: >
+ *       When two-factor sign-in is on, POST /api/user/login and
+ *       POST /api/user/google-auth answer `{ twoFactorRequired: true, challenge,
+ *       challengeExpiresAt }` instead of tokens. Send the challenge (valid 5
+ *       minutes) with the app's 6-digit code — or a recovery code — to get the
+ *       usual login payload. Each code works once. Limited to 10 attempts per
+ *       15 minutes per account.
+ *     tags: [Auth]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [challenge]
+ *             properties:
+ *               challenge: { type: string }
+ *               code: { type: string, example: "492039" }
+ *               recoveryCode: { type: string, example: "3f9a1-c07be" }
+ *     responses:
+ *       200:
+ *         description: >
+ *           Signed in — same payload as POST /api/user/login (token, refreshToken,
+ *           tokenExpiresAt, …), plus `remainingRecoveryCodes` when a recovery code was used.
+ *       400:
+ *         description: Neither code nor recoveryCode sent
+ *       401:
+ *         description: Wrong code (`invalid_code`) or the challenge expired (`challenge_expired`)
+ *       403:
+ *         description: Account blocked or inactive
+ *       429:
+ *         description: Too many attempts
+ */
+router.post("/2fa/verify", twoFactorLimiter, verifyTwoFactorLogin);
 
 /**
  * @swagger
@@ -1459,7 +1611,7 @@ router.get("/get-cart", authMiddleware, getUserCart);
  */
 router.get("/me", authMiddleware, getCurrentUser);
 
-router.get("/:id", authMiddleware, isAdmin, getAUser);
+router.get("/:id", authMiddleware, isAdmin, can("users.read"), getAUser);
 /**
  * @swagger
  * /api/user/edit-user:
@@ -1894,7 +2046,7 @@ router.delete("/me", authMiddleware, deleteMyAccount);
  *       409:
  *         description: Something is still outstanding (see data.blockers)
  */
-router.delete("/delete/:id", authMiddleware, isAdmin, deleteAUser);
+router.delete("/delete/:id", authMiddleware, isAdmin, can("users.manage"), deleteAUser);
 /**
  * @swagger
  * /api/user/block-user/{id}:
@@ -1937,7 +2089,7 @@ router.delete("/delete/:id", authMiddleware, isAdmin, deleteAUser);
  *       400:
  *         description: Invalid MongoDB ID or database operation fails
  */
-router.put("/block-user/:id", authMiddleware, isAdmin, blockUser);
+router.put("/block-user/:id", authMiddleware, isAdmin, can("users.manage"), blockUser);
 /**
  * @swagger
  * /api/user/unblock-user/{id}:
@@ -1980,7 +2132,7 @@ router.put("/block-user/:id", authMiddleware, isAdmin, blockUser);
  *       400:
  *         description: Invalid MongoDB ID or database operation fails
  */
-router.put("/unblock-user/:id", authMiddleware, isAdmin, unblockUser);
+router.put("/unblock-user/:id", authMiddleware, isAdmin, can("users.manage"), unblockUser);
 /**
  * @swagger
  * /api/user/update-cart:
@@ -2410,6 +2562,10 @@ router.put("/change-role", authMiddleware, changeActiveRole);
  *       the Google account. An account still awaiting email verification is
  *       activated as a fresh Google buyer account: its password, roles and
  *       profile are discarded, since nobody had proved they own the address.
+ *
+ *       With two-factor sign-in on, the 200 answer is `{ twoFactorRequired: true,
+ *       challenge, challengeExpiresAt }` with no tokens; finish with
+ *       POST /api/user/2fa/verify.
  *     tags:
  *       - Auth
  *     requestBody:

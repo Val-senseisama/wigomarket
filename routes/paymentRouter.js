@@ -9,7 +9,7 @@ const {
 } = require("../controllers/payment");
 const { handlePaymentWebhook } = require("../controllers/webhookController");
 const { runPendingPaymentCheck } = require("../services/pendingPaymentCron");
-const { authMiddleware, isAdmin } = require("../middleware/authMiddleware");
+const { authMiddleware, isAdmin, requirePermission: can } = require("../middleware/authMiddleware");
 const rateLimit = require("express-rate-limit");
 const router = express.Router();
 
@@ -534,7 +534,7 @@ router.get("/statement", authMiddleware, generateTransactionStatement);
  *                   type: string
  *                   example: "Failed to download VAT report"
  */
-router.get("/vat-report", authMiddleware, isAdmin, generateVATReport);
+router.get("/vat-report", authMiddleware, isAdmin, can("finance.read"), generateVATReport);
 
 /**
  * @swagger
@@ -570,6 +570,7 @@ router.post(
   "/admin/run-pending-check",
   authMiddleware,
   isAdmin,
+  can("finance.manage"),
   async (req, res) => {
     try {
       await runPendingPaymentCheck();

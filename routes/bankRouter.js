@@ -6,7 +6,7 @@ const {
   clearBanksCache,
   getCacheStats,
 } = require("../controllers/bankController");
-const { authMiddleware, isAdmin } = require("../middleware/authMiddleware");
+const { authMiddleware, isAdmin, requirePermission: can } = require("../middleware/authMiddleware");
 const router = express.Router();
 
 // Mounted at /api/banks, and at /api/flutterwave as a deprecated alias for
@@ -204,7 +204,7 @@ router.post("/accounts/resolve", resolveAccountName);
  *       403:
  *         description: Admin access required
  */
-router.post("/cache/clear", authMiddleware, isAdmin, clearBanksCache);
+router.post("/cache/clear", authMiddleware, isAdmin, can("system.manage"), clearBanksCache);
 
 /**
  * @swagger
@@ -243,7 +243,7 @@ router.post("/cache/clear", authMiddleware, isAdmin, clearBanksCache);
  *       403:
  *         description: Admin access required
  */
-router.get("/cache/stats", authMiddleware, isAdmin, getCacheStats);
+router.get("/cache/stats", authMiddleware, isAdmin, can("system.read"), getCacheStats);
 
 // Declared last so it doesn't shadow /cache/* and /accounts/*.
 router.get("/:bankCode", getBankByCode);

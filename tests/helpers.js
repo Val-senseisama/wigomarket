@@ -44,6 +44,8 @@ const createTestUser = async (overrides = {}) => {
     activeRole: "buyer",
     status: "active",
     isBlocked: false,
+    // Test admins can do everything unless a test picks a narrower role.
+    ...((overrides.role || []).includes("admin") && !overrides.adminRole && { adminRole: "super_admin" }),
     ...overrides,
   });
 
