@@ -11,7 +11,7 @@ const FavouriteStore = require("../../models/favouriteStoreModel");
  * @description Public storefront view of a single store. A hidden or suspended
  * shop is 404 (its owner uses GET /api/store/my-store). Owner-only fields —
  * NIN, bank and payout details, balance — are never included. `rating` is
- * computed from its products' reviews, the same way the home cards do it.
+ * its product reviews plus seller reviews (utils/storeRating), as on the home cards.
  * @param {string} req.params.id - Store ID (required)
  * @returns {Object} - Store information, plus openingHours, isOpenNow and fulfilmentOptions
  */
@@ -23,7 +23,7 @@ const getAStore = asyncHandler(async (req, res) => {
     return res.status(404).json({ success: false, message: "Store not found" });
   }
   const [rating, favourite] = await Promise.all([
-    getStoreRating(store._id),
+    getStoreRating(store._id, store.sellerRating),
     req.user ? FavouriteStore.exists({ user: req.user._id, store: store._id }) : null,
   ]);
   store.rating = rating;

@@ -17,6 +17,7 @@ const getRecentEarnings = require('./getRecentEarnings');
 const getRecentOrders = require('./getRecentOrders');
 const updateMyStore = require('./updateMyStore');
 const { getStoreSettings, updateStoreSettings } = require('./storeSettings');
+const { getStoreReviews, createStoreReview } = require('./storeReviews');
 
 module.exports = {
   createStore,
@@ -38,5 +39,7 @@ module.exports = {
   getRecentOrders,
   updateMyStore,
   getStoreSettings,
+  getStoreReviews,
+  createStoreReview,
   updateStoreSettings
 };

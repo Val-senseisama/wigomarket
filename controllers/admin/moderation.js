@@ -3,6 +3,7 @@ const mongoose = require("mongoose");
 const Product = require("../../models/productModel");
 const ProductReview = require("../../models/productReviewModel");
 const Rating = require("../../models/ratingModel");
+const StoreReview = require("../../models/storeReviewModel");
 const audit = require("../../services/auditService");
 const validateMongodbId = require("../../utils/validateMongodbId");
 const { containsFilter } = require("../../utils/searchRegex");
@@ -127,7 +128,7 @@ const setProductModeration = asyncHandler(async (req, res) => {
   });
 });
 
-// ── Reviews (product reviews + rider ratings) ────────────────────────────────
+// ── Reviews (product reviews, seller reviews, rider ratings) ────────────────────────────────
 
 const REVIEW_KINDS = {
   product: {
@@ -146,6 +147,14 @@ const REVIEW_KINDS = {
       { path: "reports.reporter", select: "fullName firstname lastname email" },
     ],
     text: "review",
+  },
+  store: {
+    Model: StoreReview,
+    populate: [
+      { path: "user", select: "fullName firstname lastname email" },
+      { path: "store", select: "name" },
+    ],
+    text: "comment",
   },
 };
 const REVIEW_STATUSES = ["active", "hidden", "reported"];

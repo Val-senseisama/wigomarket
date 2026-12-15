@@ -68,8 +68,14 @@ var storeSchema = new mongoose.Schema(
       type: String,
     },
     // Not maintained — always 0. Public reads compute the shop's rating from
-    // its products' reviews (utils/storeRating).
+    // its product reviews plus sellerRating (utils/storeRating).
     rating: {
+      average: { type: Number, default: 0, min: 0, max: 5 },
+      count:   { type: Number, default: 0, min: 0 },
+    },
+    // Reviews of the seller itself (POST /api/store/:id/reviews), kept in
+    // step by models/storeReviewModel's hooks. Active reviews only.
+    sellerRating: {
       average: { type: Number, default: 0, min: 0, max: 5 },
       count:   { type: Number, default: 0, min: 0 },
     },

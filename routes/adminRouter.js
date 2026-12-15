@@ -1357,14 +1357,14 @@ router.put("/products/:id/moderation", admin.setProductModeration);
  * @swagger
  * /api/admin/reviews/{kind}:
  *   get:
- *     summary: List product reviews or rider ratings
+ *     summary: List product reviews, seller reviews or rider ratings
  *     description: |
- *       `kind` is `product` or `rider`. Rider ratings include buyer reports.
+ *       `kind` is `product`, `store` (seller reviews) or `rider`. Rider ratings include buyer reports.
  *     tags: [Admin]
  *     security:
  *       - bearerAuth: []
  *     parameters:
- *       - { in: path, name: kind, required: true, schema: { type: string, enum: [product, rider] } }
+ *       - { in: path, name: kind, required: true, schema: { type: string, enum: [product, store, rider] } }
  *       - { in: query, name: status, schema: { type: string, enum: [active, hidden, reported] } }
  *       - { in: query, name: search, schema: { type: string }, description: "Review text" }
  *       - { in: query, name: page, schema: { type: integer, default: 1 } }
@@ -1389,12 +1389,12 @@ router.get("/reviews/:kind", admin.listReviews);
  *   put:
  *     summary: Hide or restore a review
  *     description: |
- *       Hidden reviews drop out of the product's or rider's average.
+ *       Hidden reviews drop out of the product's, shop's or rider's average.
  *     tags: [Admin]
  *     security:
  *       - bearerAuth: []
  *     parameters:
- *       - { in: path, name: kind, required: true, schema: { type: string, enum: [product, rider] } }
+ *       - { in: path, name: kind, required: true, schema: { type: string, enum: [product, store, rider] } }
  *       - { in: path, name: id, required: true, schema: { type: string } }
  *     requestBody:
  *       required: true

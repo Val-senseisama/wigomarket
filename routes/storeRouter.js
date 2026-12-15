@@ -19,6 +19,8 @@ const {
   updateMyStore,
   getStoreSettings,
   updateStoreSettings,
+  getStoreReviews,
+  createStoreReview,
 } = require("../controllers/store");
 const { updateStoreLocation } = require("../controllers/storeController");
 const {
@@ -2195,5 +2197,127 @@ router.get("/:id", optionalAuthMiddleware, getAStore);
  *         description: Store not found, hidden or suspended
  */
 router.get("/:id/categories", getStoreCategories);
+
+/**
+ * @swagger
+ * /api/store/{id}/reviews:
+ *   get:
+ *     summary: Seller reviews of a shop
+ *     description: >
+ *       Reviews of the seller itself (not its products), newest first by default.
+ *       `summary` covers seller reviews only; the shop's public `rating` on cards
+ *       and `GET /api/store/{id}` blends these with its product reviews.
+ *       With a bearer token, `viewer` says whether the caller may rate this seller
+ *       (needs a delivered order from the shop) and holds their existing review.
+ *     tags: [Stores]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string } }
+ *       - { in: query, name: page, schema: { type: integer, default: 1 } }
+ *       - { in: query, name: limit, schema: { type: integer, default: 10, maximum: 20 } }
+ *       - { in: query, name: sort, schema: { type: string, enum: [recent, highest, lowest], default: recent } }
+ *       - { in: query, name: rating, schema: { type: integer, minimum: 1, maximum: 5 }, description: Only reviews with this many stars }
+ *     responses:
+ *       200:
+ *         description: Seller reviews
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success: { type: boolean, example: true }
+ *                 data:
+ *                   type: object
+ *                   properties:
+ *                     summary:
+ *                       type: object
+ *                       properties:
+ *                         average: { type: number, example: 4.3 }
+ *                         count: { type: integer, example: 12 }
+ *                         breakdown:
+ *                           type: object
+ *                           description: Count per star, keys "1"–"5"
+ *                           example: { "1": 0, "2": 1, "3": 1, "4": 4, "5": 6 }
+ *                     reviews:
+ *                       type: array
+ *                       items:
+ *                         type: object
+ *                         properties:
+ *                           _id: { type: string }
+ *                           rating: { type: integer, example: 5 }
+ *                           comment: { type: string, example: "Fast replies, well packed." }
+ *                           user:
+ *                             type: object
+ *                             properties:
+ *                               _id: { type: string }
+ *                               firstname: { type: string }
+ *                               lastname: { type: string }
+ *                               image: { type: string }
+ *                           createdAt: { type: string, format: date-time }
+ *                           updatedAt: { type: string, format: date-time }
+ *                     viewer:
+ *                       type: object
+ *                       nullable: true
+ *                       description: Null for guests
+ *                       properties:
+ *                         canReview: { type: boolean }
+ *                         myReview:
+ *                           type: object
+ *                           nullable: true
+ *                           properties:
+ *                             rating: { type: integer }
+ *                             comment: { type: string }
+ *                             status: { type: string, enum: [active, hidden, reported] }
+ *                     appliedFilters:
+ *                       type: object
+ *                       properties:
+ *                         sort: { type: string }
+ *                         rating: { type: integer, nullable: true }
+ *                     pagination:
+ *                       type: object
+ *                       properties:
+ *                         currentPage: { type: integer }
+ *                         totalPages: { type: integer }
+ *                         totalResults: { type: integer }
+ *                         hasNext: { type: boolean }
+ *                         hasPrev: { type: boolean }
+ *       400:
+ *         description: Invalid store id or rating filter
+ *       404:
+ *         description: Store not found, hidden or suspended
+ *   post:
+ *     summary: Rate a seller (the shop card's rate button)
+ *     description: >
+ *       Creates the caller's review of this seller, or updates it if they already
+ *       left one (one per buyer per shop). Needs a delivered order from the shop;
+ *       a shop's owner can't rate it. Editing a review an admin hid keeps it hidden.
+ *     tags: [Stores]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string } }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [rating]
+ *             properties:
+ *               rating: { type: integer, minimum: 1, maximum: 5, example: 4 }
+ *               comment: { type: string, maxLength: 1000, example: "Responsive seller." }
+ *     responses:
+ *       201:
+ *         description: Review saved
+ *       400:
+ *         description: Bad rating, comment or store id
+ *       401:
+ *         description: Not authenticated
+ *       403:
+ *         description: No delivered order from this shop, or it is the caller's own shop
+ *       404:
+ *         description: Store not found, hidden or suspended
+ */
+router.get("/:id/reviews", optionalAuthMiddleware, getStoreReviews);
+router.post("/:id/reviews", authMiddleware, createStoreReview);
 
 module.exports = router;
